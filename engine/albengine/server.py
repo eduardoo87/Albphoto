@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 
-from . import __version__, analysis, arrange, color, faces, infosheet, layout, profile, projects, render, safety, sizes, suggest
+from . import __version__, analysis, arrange, color, faceid, faces, infosheet, layout, profile, projects, render, safety, selector, sizes, suggest
 
 CACHE_DIR = Path(os.environ.get("ALB_CACHE", Path.home() / ".albphoto-cache"))
 TOKEN = os.environ.get("ALB_TOKEN", "")
@@ -140,6 +140,203 @@ def thumb(pid: str):
     if not p.exists() or not pid.isalnum():
         raise HTTPException(404)
     return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+
+
+# ------------------------------------------------------------------------------------------------------ Selector
+SCANS: dict[str, dict] = {}        # scan id -> {root, files{id: Path}, items[], analysis{id: info}, clusters[]}
+MAX_SCANS = 4
+
+
+def _scan(sid: str) -> dict:
+    sc = SCANS.get(sid)
+    if not sc:
+        raise HTTPException(404, "unknown scan - open the folder again")
+    return sc
+
+
+@app.get("/api/selector/styles")
+def selector_styles():
+    return {"styles": selector.styles_public(), "counts": [10, 20, 30, 40], "people_ready": faceid.available()}
+
+
+@app.post("/api/selector/scan")
+def selector_scan(body: dict):
+    """body: {folder, recursive}. Fast pass: file list + capture time + size (no analysis) -> job result {scan_id, items, days}."""
+    root = Path(body.get("folder", "")).expanduser()
+    if not root.is_dir():
+        raise HTTPException(400, "not a folder")
+    files = analysis.discover([str(root)], body.get("recursive", True))
+    job = _job("scan", len(files))
+    job.update({"cancel": False, "current": []})
+    while len(SCANS) >= MAX_SCANS:
+        SCANS.pop(next(iter(SCANS)))
+
+    def run():
+        items, paths = [], {}
+        count_lock = threading.Lock()
+
+        def one(f: Path):
+            if job["cancel"]:
+                return None
+            try:
+                return f, selector.scan_item(f, root)
+            except Exception as e:
+                job["errors"].append({"file": str(f), "error": f"{type(e).__name__}: {e}"})
+                return None
+            finally:
+                with count_lock:
+                    job["done"] += 1
+
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for r in ex.map(one, files):
+                if r:
+                    paths[r[1]["id"]] = r[0]
+                    items.append(r[1])
+        items.sort(key=lambda i: (i["taken_at"], i["name"]))
+        sid = uuid.uuid4().hex[:10]
+        SCANS[sid] = {"root": root, "files": paths, "items": items, "analysis": {}, "clusters": []}
+        job["result"] = {"scan_id": sid, "folder": str(root), "items": items, "days": selector.groups_by_day(items)}
+        job["status"] = "cancelled" if job["cancel"] else "done"
+        job["finished"] = time.time()
+
+    threading.Thread(target=run, daemon=True, name="scan").start()
+    return {"job": job["id"], "total": len(files)}
+
+
+@app.get("/api/selector/{sid}/img/{pid}/{kind}.jpg")
+def selector_img(sid: str, pid: str, kind: str):
+    sc = _scan(sid)
+    src = sc["files"].get(pid)                                  # only files this scan found can ever be read
+    if src is None or kind not in selector.SIZES:
+        raise HTTPException(404)
+    try:
+        out = selector.make_preview(src, CACHE_DIR, pid, kind)
+    except Exception as e:
+        raise HTTPException(422, f"cannot read {src.name}: {e}")
+    return FileResponse(out, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+
+
+def _faceprints(pid: str, thumb: Path) -> list[dict]:
+    """Face fingerprints of one photo, remembered on disk next to the analysis cache."""
+    import numpy as np
+    from PIL import Image
+    entry = CACHE_DIR / "faceid" / f"{pid}.json"
+    if entry.exists():
+        try:
+            return [{**f, "emb": np.asarray(f["emb"], dtype="float32")} for f in json.loads(entry.read_text())["faces"]]
+        except (OSError, ValueError, KeyError):
+            pass
+    with Image.open(thumb) as im:
+        found = faceid.fingerprints(np.asarray(im.convert("RGB")))
+    try:
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.write_text(json.dumps({"faces": [{**f, "emb": [round(float(x), 5) for x in f["emb"]]} for f in found]}))
+    except OSError:
+        pass
+    return found
+
+
+@app.post("/api/selector/{sid}/analyze")
+def selector_analyze(sid: str, body: dict):
+    """Analyse every photo of the scan (quality, faces, duplicates) and work out who is who. Slow on big folders -
+    that is why it runs as a cancellable job; everything is cached, so the import afterwards is instant."""
+    sc = _scan(sid)
+    todo = list(sc["files"].items())
+    job = _job("auto-analyze", len(todo))
+    job.update({"cancel": False, "current": [], "cached": 0})
+    lock = threading.Lock()
+    prints: dict[str, list[dict]] = {}
+    use_ids = faceid.available()
+
+    def work(pid: str, f: Path):
+        if job["cancel"]:
+            with lock:
+                job["done"] += 1
+            return
+        with lock:
+            job["current"].append(f.name)
+        try:
+            info, was_cached = analysis.analyze_cached(f, CACHE_DIR)
+            fp = _faceprints(pid, CACHE_DIR / "thumbs" / f"{pid}.jpg") if use_ids and info["faces"] else []
+            with lock:
+                sc["analysis"][pid] = info
+                prints[pid] = fp
+                job["cached"] += was_cached
+        except Exception as e:
+            with lock:
+                job["errors"].append({"file": str(f), "error": f"{type(e).__name__}: {e}"})
+        finally:
+            with lock:
+                job["done"] += 1
+                if f.name in job["current"]:
+                    job["current"].remove(f.name)
+
+    def run():
+        sc["analysis"] = {}
+        futs = [POOL.submit(work, pid, f) for pid, f in todo]
+        for fu in futs:
+            fu.result()
+        if not job["cancel"]:
+            job["current"] = ["working out who is who…"]
+            _build_people(sc, sid, prints)
+        job["result"] = {"analysed": len(sc["analysis"]), "people": selector.people_summary(sc["clusters"]),
+                         "people_ready": use_ids}
+        job["status"] = "cancelled" if job["cancel"] else "done"
+        job["finished"] = time.time()
+
+    threading.Thread(target=run, daemon=True, name="auto-analyze").start()
+    return {"job": job["id"], "total": len(todo)}
+
+
+def _build_people(sc: dict, sid: str, prints: dict[str, list[dict]]) -> None:
+    from PIL import Image
+    allfaces = [(pid, f) for pid, fs in prints.items() for f in fs]
+    sc["clusters"] = faceid.cluster(allfaces) if allfaces else []
+    seen: dict[str, set] = {}
+    for c in sc["clusters"]:
+        for pid in c["photos"]:
+            seen.setdefault(pid, set()).add(c["id"])
+        pid, f = max(c["faces"], key=lambda m: m[1]["w"] * m[1]["h"] * m[1]["score"])
+        try:
+            with Image.open(CACHE_DIR / "thumbs" / f"{pid}.jpg") as im:
+                W, H = im.size
+                cx, cy, r = (f["x"] + f["w"] / 2) * W, (f["y"] + f["h"] / 2) * H, max(f["w"] * W, f["h"] * H) * 0.75
+                crop = im.convert("RGB").crop((int(cx - r), int(cy - r), int(cx + r), int(cy + r))).resize((160, 160))
+                dest = CACHE_DIR / "scan" / f"face_{sid}_{c['id']}.jpg"
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                crop.save(dest, "JPEG", quality=85)
+        except Exception:
+            pass
+    for pid, info in sc["analysis"].items():
+        info["people"] = sorted(seen.get(pid, ()))
+
+
+@app.get("/api/selector/{sid}/face/{cid}.jpg")
+def selector_face(sid: str, cid: str):
+    _scan(sid)
+    p = CACHE_DIR / "scan" / f"face_{sid}_{cid}.jpg"
+    if not cid.isalnum() or not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
+
+
+@app.post("/api/selector/{sid}/select")
+def selector_select(sid: str, body: dict):
+    """body: {style, options, count, featured: [person ids] | null}. Instant once the scan is analysed, so the
+    options and the number can be played with."""
+    sc = _scan(sid)
+    style = body.get("style", "wedding")
+    if style not in selector.STYLES:
+        raise HTTPException(400, "unknown style")
+    if not sc["analysis"]:
+        raise HTTPException(409, "analyse the folder first")
+    featured = body.get("featured")
+    people = selector.people_summary(sc["clusters"])
+    if featured is None:
+        featured = selector.default_featured(style, people)
+    res = selector.choose(list(sc["analysis"].values()), style, body.get("options") or {}, int(body.get("count", 20)), featured)
+    res.update({"featured": featured, "people": people})
+    return res
 
 
 @app.post("/api/arrange")
@@ -403,6 +600,8 @@ def _selftest() -> int:
         out = infosheet.build_info_pdf(str(Path(d) / "t.pdf"), album="Ștefan – Nuntă", customer="Ana", pages=[pg], numbers=[1],
                                        profile={"name": "Ș Photography", "language": "ro"}, language="ro")
         ok = Path(out).read_bytes()[:5] == b"%PDF-"
+    import numpy as np                                   # the face-identity models must be bundled and loadable too
+    ok = ok and faceid.available() and faceid.fingerprints(np.zeros((240, 240, 3), dtype="uint8")) == []
     print("selftest:", "ok" if ok else "FAILED")
     return 0 if ok else 1
 

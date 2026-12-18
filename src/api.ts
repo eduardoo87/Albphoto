@@ -1,4 +1,4 @@
-import type { ColorProfile, ExportOptions, Issue, LayoutSuggestion, Page, PageOutput, Photo, Profile, Project, ProjectSummary, Settings, SizeDef, EventT } from './types';
+import type { AutoResult, ScanResult, SelStyle, ColorProfile, ExportOptions, Issue, LayoutSuggestion, Page, PageOutput, Photo, Profile, Project, ProjectSummary, Settings, SizeDef, EventT } from './types';
 
 let base = 'http://127.0.0.1:8765';
 let token = '';
@@ -13,6 +13,8 @@ export async function initApi() {
   }
 }
 export const thumbUrl = (id: string) => `${base}/thumb/${id}.jpg?t=${token}`;
+export const selImg = (scan: string, id: string, kind: 't' | 'p') => `${base}/api/selector/${scan}/img/${id}/${kind}.jpg?t=${token}`;
+export const selFace = (scan: string, cid: string) => `${base}/api/selector/${scan}/face/${cid}.jpg?t=${token}`;
 
 async function req<T>(path: string, body?: unknown): Promise<T> {
   const r = await fetch(base + path, {
@@ -51,6 +53,10 @@ export const api = {
     req<{ suggestions: LayoutSuggestion[]; total: number }>('/api/page/suggest', { page, photos: subset(page, photos), limit, offset }),
   profile: () => req<Profile>('/api/profile'),
   saveProfile: (patch: Partial<Omit<Profile, 'logo'>> & { logo?: string; remove_logo?: boolean }) => req<Profile>('/api/profile', patch),
+  selectorStyles: () => req<{ styles: SelStyle[]; counts: number[]; people_ready: boolean }>('/api/selector/styles'),
+  selectorScan: (folder: string) => req<{ job: string; total: number }>('/api/selector/scan', { folder, recursive: true }),
+  selectorAnalyze: (scan: string) => req<{ job: string; total: number }>(`/api/selector/${scan}/analyze`, {}),
+  selectorSelect: (scan: string, body: { style: string; options: Record<string, boolean>; count: number; featured: string[] | null }) => req<AutoResult>(`/api/selector/${scan}/select`, body),
   colorProfiles: () => req<{ profiles: ColorProfile[]; default_cmyk: string | null }>('/api/color/profiles'),
   projects: () => req<{ dir: string; projects: ProjectSummary[] }>('/api/projects'),
   newProject: (name: string) => req<{ path: string; project: Project }>('/api/projects/new', { name }),

@@ -9,6 +9,7 @@ import Library from './components/Library';
 import MiniPage from './components/MiniPage';
 import ProfileDialog, { ProfileChip } from './components/ProfileDialog';
 import PageView, { ViewFlags } from './components/PageView';
+import Selector from './components/Selector';
 import type { Cell, ColorProfile, Crop, ExportOptions, InfoOptions, LayoutSuggestion, Page, PageAnalysis, Photo, Profile, Project, SizeDef } from './types';
 import { DEFAULT_INFO, DEFAULT_SETTINGS, withZoom } from './util';
 
@@ -46,6 +47,7 @@ export default function App() {
   const activeJob = useRef<string | null>(null);
   const [toast, setToast] = useState<{ msg: string; kind: 'info' | 'error' } | null>(null);
   const [arrangeOpen, setArrangeOpen] = useState(false);
+  const [selectorFolder, setSelectorFolder] = useState<string | null>(null);
   const [exportOpts, setExportOpts] = useState<ExportOptions>(DEFAULT_EXPORT);
   const [ready, setReady] = useState(false);
   const [screen, setScreen] = useState<'home' | 'editor'>('home');
@@ -158,9 +160,10 @@ export default function App() {
   };
   const askPath = (label: string) => window.prompt(label) ?? null;
   const importFilesBrowser = () => { const p = askPath('Absolute path of a photo or folder:'); if (p) importPaths([p]); };
+  /** "Import folder" opens the Selector: choose photos by hand, let Auto pick, or import everything. */
   const importFolder = async () => {
-    if (!window.albphoto) return importFilesBrowser();
-    const d = await window.albphoto.pickFolder('Import a folder of photos'); if (d) importPaths([d]);
+    const d = window.albphoto ? await window.albphoto.pickFolder('Choose a folder of photos') : askPath('Absolute path of a folder:');
+    if (d) setSelectorFolder(d);
   };
   const importPhotosBtn = async () => (window.albphoto ? importPaths(await window.albphoto.pickPhotos()) : importFilesBrowser());
 
@@ -356,6 +359,7 @@ export default function App() {
   /* --------------------------------------------------------------- shortcuts */
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
+      if (selectorFolder) return;                         // the Selector owns the arrow keys while it is open
       const tag = (e.target as HTMLElement).tagName;
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
@@ -480,6 +484,8 @@ export default function App() {
       {profileOpen && profile && <ProfileDialog initial={profile} first={!profile.onboarded} onDone={(p) => { setProfile(p); setProfileOpen(false); }} onClose={() => setProfileOpen(false)} />}
       {arrangeOpen && <ArrangeDialog initial={project.settings} sizes={sizes} photos={project.photos} onRun={runArrange} onClose={() => setArrangeOpen(false)} />}
       {previewUrl && <div className="modal" onMouseDown={() => { URL.revokeObjectURL(previewUrl); setPreviewUrl(null); }}><img className="previewimg" src={previewUrl} alt="Rendered preview" /></div>}
+      {selectorFolder && <Selector folder={selectorFolder} poll={async (id, label, unit) => { try { return await pollJob(id, label, unit); } finally { setBusy(null); } }} onCancelJob={cancelJob} announce={announce} notify={notify}
+        onClose={() => setSelectorFolder(null)} onImport={(paths) => { setSelectorFolder(null); importPaths(paths); }} />}
       {busy && <BusyOverlay busy={busy} onCancel={cancelJob} />}
       {toast && <div className={`toast ${toast.kind}`} onClick={() => setToast(null)}>{toast.msg}</div>}
     </div>

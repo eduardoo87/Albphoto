@@ -67,3 +67,10 @@ declare global {
     };
   }
 }
+
+export interface ScanItem { id: string; path: string; name: string; rel: string; taken_at: string; time_source: string; w: number; h: number; bytes: number }
+export interface ScanDay { day: string; start: number; count: number }
+export interface ScanResult { scan_id: string; folder: string; items: ScanItem[]; days: ScanDay[] }
+export interface SelStyle { id: string; label: string; icon: string; blurb: string; people: string; needs_people: boolean; options: { key: string; label: string; default: boolean }[] }
+export interface AutoPick { id: string; tags: string[]; score: number }
+export interface AutoResult { selected: AutoPick[]; notes: string[]; pool: number; analysed: number; featured: string[]; people: { id: string; photos: number }[] }
