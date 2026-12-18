@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
-import type { Cell, ColorProfile, ExportOptions, Issue, Page, PageAnalysis, Photo, SizeDef } from '../types';
-import { IN, effectiveDpi, fmtDate, fmtMm, sizeLabel, withZoom, zoomOf } from '../util';
+import type { Cell, ColorProfile, ExportOptions, InfoField, InfoOptions, Issue, Page, PageAnalysis, Photo, Profile, SizeDef } from '../types';
+import { IN, INFO_FIELDS, effectiveDpi, fmtDate, fmtMm, sizeLabel, withZoom, zoomOf } from '../util';
 
 export function Num({ label, value, onCommit, step = 1, min = 0, unit = 'mm' }: { label: string; value: number; onCommit: (v: number) => void; step?: number; min?: number; unit?: string }) {
   const [v, setV] = useState(String(value));
@@ -179,8 +179,10 @@ interface ExportTabProps {
   opts: ExportOptions; setOpts: (o: ExportOptions) => void; pages: Page[]; pageIdx: number; analyses: Record<string, PageAnalysis | undefined>;
   busy: string | null; onExport: () => void; onPickDir: () => void; onPickIcc: () => void; isElectron: boolean; lastFiles: string | null;
   onReveal: () => void; onGoto: (i: number) => void; projectName: string; profiles: { profiles: ColorProfile[]; default_cmyk: string | null };
+  profile: Profile | null; info: InfoOptions; setInfo: (i: InfoOptions) => void; customer: string; setCustomer: (v: string) => void;
+  notes: string; setNotes: (v: string) => void; onEditProfile: () => void;
 }
-export function ExportTab({ opts, setOpts, pages, pageIdx, analyses, busy, onExport, onPickDir, onPickIcc, isElectron, lastFiles, onReveal, onGoto, projectName, profiles }: ExportTabProps) {
+export function ExportTab({ opts, setOpts, pages, pageIdx, analyses, busy, onExport, onPickDir, onPickIcc, isElectron, lastFiles, onReveal, onGoto, projectName, profiles, profile, info, setInfo, customer, setCustomer, notes, setNotes, onEditProfile }: ExportTabProps) {
   const set = <K extends keyof ExportOptions>(k: K, v: ExportOptions[K]) => setOpts({ ...opts, [k]: v });
   const [plan, setPlan] = useState<{ page_id: string; dpi: number; w_px: number; h_px: number; w_mm: number; h_mm: number }[]>([]);
   useEffect(() => { api.exportPlan(pages, opts).then(setPlan).catch(() => setPlan([])); }, [pages, opts.dpi, opts.mode, opts.long_edge_px, opts.include_bleed, opts.crop_marks]);
@@ -267,6 +269,30 @@ export function ExportTab({ opts, setOpts, pages, pageIdx, analyses, busy, onExp
         <input className="grow" value={opts.out_dir} placeholder={isElectron ? 'Choose an export folder' : '/path/to/export/folder'} onChange={(e) => set('out_dir', e.target.value)} />
         {isElectron && <button className="small" onClick={onPickDir}>Browse…</button>}
       </div>
+      <h4>Album info sheet (PDF)</h4>
+      <label className="check"><input type="checkbox" checked={info.enabled} onChange={(e) => setInfo({ ...info, enabled: e.target.checked })} /> Also create an info sheet to send to the print lab</label>
+      {info.enabled && (
+        <div className="infobox">
+          <div className="hint">A one-page PDF saved next to the prints: album, customer, print sizes and counts, your details. Tick what to include.</div>
+          <label className="field wide"><span>Customer's name</span><input value={customer} placeholder="optional" onChange={(e) => setCustomer(e.target.value)} /></label>
+          <label className="field wide"><span>Additional notes for the lab</span>
+            <textarea rows={3} value={notes} placeholder="e.g. matte paper, mount on foam board, deliver by Friday" onChange={(e) => setNotes(e.target.value)} /></label>
+          <div className="infochecks">
+            {INFO_FIELDS.map((f) => {
+              const missing = f.profile && !(f.profile === 'logo' ? profile?.logo : profile?.[f.profile]);
+              const empty = (f.key === 'customer' && !customer.trim()) || (f.key === 'notes' && !notes.trim());
+              return (
+                <label key={f.key} className={`check ${missing || empty ? 'dimmed' : ''}`} title={missing ? 'Not filled in your photographer profile' : empty ? 'Nothing entered above' : ''}>
+                  <input type="checkbox" checked={info.include[f.key as InfoField] && !missing} disabled={!!missing}
+                    onChange={(e) => setInfo({ ...info, include: { ...info.include, [f.key]: e.target.checked } })} />{f.label}
+                </label>
+              );
+            })}
+          </div>
+          <div className="hint">Language: <b>{profile?.languages[profile.language] ?? 'English'}</b> · <button className="linkbtn" onClick={onEditProfile}>edit photographer profile</button>{INFO_FIELDS.some((f) => f.profile && !(f.profile === 'logo' ? profile?.logo : profile?.[f.profile])) ? ' (greyed-out items are empty there)' : ''}</div>
+        </div>
+      )}
+
       {pages.some((p) => (analyses[p.id]?.summary.critical ?? 0) + (analyses[p.id]?.summary.warning ?? 0) > 0) && (
         <>
           <h4>Print-safety report</h4>
@@ -283,7 +309,7 @@ export function ExportTab({ opts, setOpts, pages, pageIdx, analyses, busy, onExp
         </>
       )}
       {crit > 0 && <div className="hint bad">Fix critical issues (faces on folds / cut lines, low resolution) before sending to a lab.</div>}
-      <button className="primary big" disabled={!!busy || !opts.out_dir} onClick={onExport}>{busy ?? 'Export print-ready files'}</button>
+      <button className="primary big" disabled={!!busy || !opts.out_dir} onClick={onExport}>{busy ?? (info.enabled ? 'Export prints + info sheet' : 'Export print-ready files')}</button>
       {lastFiles && <div className="hint">Saved to {lastFiles} <button className="small" onClick={onReveal}>Show in folder</button></div>}
     </div>
   );

@@ -11,3 +11,4 @@ mediapipe>=0.10
 pytest>=8
 httpx>=0.27
 img2pdf>=0.5
+reportlab>=4.0

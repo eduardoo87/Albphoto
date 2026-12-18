@@ -168,3 +168,42 @@ button.seg.on, button.chip.on, .filters button.on { background: var(--accent); c
 .homeempty .primary.big { width: auto; }
 .homefoot { margin-top: 8px; }
 .freepill { color: var(--good); border: 1px solid rgba(71,201,122,.4); border-radius: 12px; padding: 0 8px; }
+
+/* ---- layout suggestions */
+.layoutgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
+.layouttile { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 4px 6px; text-align: center; background: var(--panel2); min-width: 0; }
+.layouttile.on { border-color: var(--accent); background: #1d2a3f; cursor: default; }
+.tilepic { height: 108px; display: flex; align-items: center; justify-content: center; }
+.tilename { font-size: 11.5px; line-height: 1.2; min-height: 28px; display: flex; align-items: center; word-break: break-word; }
+.tilebadge { font-size: 10.5px; padding: 1px 7px; border-radius: 10px; background: #1a2b22; color: var(--good); }
+.tilebadge.warning { background: #33290f; color: var(--warn); } .tilebadge.critical { background: #351919; color: var(--bad); }
+.layouttile.on .tilebadge { background: var(--accent); color: #04111f; }
+.mini.critical { outline: 2px solid var(--bad); } .mini.warning { outline: 2px solid var(--warn); }
+
+/* ---- photographer profile */
+.profilechip { display: flex; align-items: center; gap: 7px; padding: 3px 10px 3px 6px; border-radius: 16px; max-width: 240px; white-space: nowrap; }
+.profilechip img { height: 22px; max-width: 54px; object-fit: contain; border-radius: 3px; }
+.profilechip span { overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.profilechip.empty { color: var(--dim); font-weight: 400; border-style: dashed; padding-left: 10px; } .profilechip.empty span { font-weight: 400; }
+.dialog.profile { width: min(560px, 94vw); }
+.dialog.profile p { margin: 0 0 8px; }
+.privacy { background: #14241b; border: 1px solid #28513a; color: #8fd9ad; border-radius: 6px; padding: 7px 10px; margin: 8px 0 12px; font-size: 12px; }
+.logorow { display: flex; gap: 14px; align-items: center; margin-bottom: 12px; }
+.logobox { width: 120px; height: 64px; border: 1px dashed var(--line); border-radius: 6px; display: flex; align-items: center; justify-content: center; background: #101216; flex: none; }
+.logobox img { max-width: 112px; max-height: 56px; object-fit: contain; }
+.formgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+.formgrid .span2 { grid-column: span 2; }
+.field textarea, textarea { width: 100%; resize: vertical; background: #101216; border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; font: inherit; color: var(--text); user-select: text; }
+
+/* ---- album info sheet (export tab) */
+.infobox { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 4px 0 8px; background: #181b21; }
+.infochecks { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; margin: 6px 0; }
+.check.dimmed { opacity: .5; }
+.linkbtn { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; text-decoration: underline; font-size: inherit; }
+.toolbar { overflow: hidden; }
+.toolbar button, .toolbar .status, .toolbar .saved { white-space: nowrap; flex: none; }
+.toolbar .profilechip { max-width: 190px; flex: 0 1 auto; min-width: 0; }
+.toolbar .projname { width: 130px; flex: 0 1 130px; }
+.toolbar .brand { white-space: nowrap; flex: none; }
+.toolbar .profilechip { flex: 0 0 auto; }
+@media (max-width: 1500px) { .toolbar .status { display: none; } }

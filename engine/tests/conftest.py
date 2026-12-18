@@ -67,3 +67,10 @@ def lib(tmp_path_factory):
     if (HERE / "face_sample.jpg").exists():      # not committed (image licence) – drop any portrait here to enable face tests
         shutil.copy(HERE / "face_sample.jpg", d / "face.jpg")
     return d
+
+
+@pytest.fixture(autouse=True)
+def _private_config(tmp_path, monkeypatch):
+    """Never touch the real photographer profile / config folder while testing."""
+    monkeypatch.setenv("ALB_CONFIG", str(tmp_path / "config"))
+    monkeypatch.setenv("ALB_PROJECTS", str(tmp_path / "projects"))

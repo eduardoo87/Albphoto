@@ -78,7 +78,7 @@ def _unique(name: str) -> Path:
 
 def blank(name: str) -> dict:
     return {"name": name, "photos": [], "events": [], "pages": [], "settings": dict(DEFAULT_SETTINGS),
-            "created": datetime.now().isoformat(timespec="seconds")}
+            "customer": "", "notes": "", "created": datetime.now().isoformat(timespec="seconds")}
 
 
 def create(name: str) -> tuple[Path, dict]:
@@ -111,6 +111,7 @@ def duplicate(path: str) -> dict:
     data["name"] = f"{data.get('name', p.stem)} copy"
     q = _unique(data["name"])
     data["path"] = str(q)
+    data["created"] = datetime.now().isoformat(timespec="seconds")
     q.write_text(json.dumps(data, indent=1))
     return _summary(q)
 

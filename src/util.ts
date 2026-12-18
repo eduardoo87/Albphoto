@@ -1,4 +1,4 @@
-import type { Cell, Crop, Page, Photo, Settings } from './types';
+import type { Cell, Crop, InfoField, InfoOptions, Page, Photo, Settings } from './types';
 
 export const IN = 25.4;
 export const cropSize = (ap: number, ac: number) => (ac < ap ? { w: ac / ap, h: 1 } : { w: 1, h: ap / ac });
@@ -42,4 +42,17 @@ export const DEFAULT_SETTINGS: Settings = {
   min_event_gap_minutes: 150, skip_duplicates: true, skip_blurry: true, skip_eyes_closed: false, allow_cross_fold: false,
   fold_safety_mm: 8, trim_safety_mm: 3, inner_margin_mm: 0, min_dpi: 150,
   print_sizes: ['in-4x6', 'in-5x7', 'in-8x10', 'in-8x12', 'cm-10x15', 'cm-15x21', 'cm-20x30'], prints_fit: 'cover', camera_offsets_hours: {},
+};
+
+export const INFO_FIELDS: { key: InfoField; label: string; profile?: 'name' | 'phone' | 'email' | 'website' | 'facebook' | 'instagram' | 'logo' }[] = [
+  { key: 'album', label: 'Album name' }, { key: 'customer', label: "Customer's name" }, { key: 'created', label: 'Creation date' },
+  { key: 'sizes', label: 'Print sizes' }, { key: 'count', label: 'Number of prints' }, { key: 'files', label: 'List of files' },
+  { key: 'specs', label: 'Resolution, colour & file format' }, { key: 'notes', label: 'Additional notes' },
+  { key: 'photographer', label: 'Photographer name', profile: 'name' }, { key: 'logo', label: 'Logo', profile: 'logo' },
+  { key: 'phone', label: 'Telephone', profile: 'phone' }, { key: 'email', label: 'Email', profile: 'email' }, { key: 'website', label: 'Website', profile: 'website' },
+  { key: 'facebook', label: 'Facebook', profile: 'facebook' }, { key: 'instagram', label: 'Instagram', profile: 'instagram' },
+];
+export const DEFAULT_INFO: InfoOptions = {
+  enabled: false,
+  include: Object.fromEntries(INFO_FIELDS.map((f) => [f.key, true])) as Record<InfoField, boolean>,
 };

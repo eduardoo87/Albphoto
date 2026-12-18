@@ -37,9 +37,17 @@ export interface Settings {
   fold_safety_mm: number; trim_safety_mm: number; inner_margin_mm: number; min_dpi: number; print_sizes: string[];
   prints_fit: 'cover' | 'contain'; camera_offsets_hours: Record<string, number>;
 }
+export interface InfoOptions { enabled: boolean; include: Record<InfoField, boolean> }
+export type InfoField = 'created' | 'album' | 'customer' | 'sizes' | 'count' | 'files' | 'specs' | 'photographer' | 'logo' | 'phone' | 'email' | 'website' | 'facebook' | 'instagram' | 'notes';
 export interface Project {
   name: string; path?: string; photos: Photo[]; events: EventT[]; pages: Page[]; settings: Settings;
+  created?: string; customer?: string; notes?: string; info?: InfoOptions;      // customer / notes / info are used by the album info sheet
 }
+export interface Profile {
+  name: string; website: string; email: string; facebook: string; instagram: string; phone: string; language: string; onboarded: boolean;
+  logo: string | null; languages: Record<string, string>; config_dir: string;
+}
+export interface LayoutSuggestion { id: string; label: string; family: string; cost: number; cells: Cell[]; summary: { critical: number; warning: number; info: number } }
 export interface ExportOptions {
   mode: 'dpi' | 'pixels'; dpi: number; long_edge_px: number; format: 'jpeg' | 'png' | 'tiff' | 'pdf'; quality: number;
   include_bleed: boolean; crop_marks: boolean; scope: 'current' | 'all' | 'range'; range: string; out_dir: string;

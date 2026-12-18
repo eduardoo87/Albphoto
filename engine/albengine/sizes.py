@@ -19,12 +19,36 @@ def _build() -> list[dict]:
         out.append(_entry(f"in-{w:g}x{h:g}", f'{w:g}×{h:g}"', "Photo prints (inch)", mw, mh))
     for w, h in [(9, 13), (10, 15), (13, 18), (15, 21), (20, 30), (30, 40), (30, 45), (40, 60)]:
         out.append(_entry(f"cm-{w}x{h}", f"{w}×{h} cm", "Photo prints (metric)", w * 10.0, h * 10.0))
+    # Large format / wall art – the sizes photographers sell most (metric cm, plus the usual US/UK inch sizes)
+    for w, h in [(20, 20), (30, 30), (40, 40), (50, 50), (60, 60), (80, 80), (100, 100),
+                 (30, 60), (30, 90), (40, 50), (40, 80), (45, 60), (50, 70), (50, 75), (50, 100), (60, 80), (60, 90),
+                 (60, 120), (70, 100), (75, 100), (80, 120), (90, 120), (100, 150), (120, 180)]:
+        out.append(_entry(f"cm-{w}x{h}", f"{w}×{h} cm", "Large format (cm)", w * 10.0, h * 10.0))
+    for w, h in [(16, 24), (18, 24), (20, 30), (24, 30), (24, 36), (30, 40), (30, 45), (36, 48)]:
+        mw, mh = _i(w, h)
+        out.append(_entry(f"in-{w}x{h}", f'{w}×{h}"', "Large format (inch)", mw, mh))
+    for w, h in [(10, 30), (12, 36), (12, 48)]:
+        mw, mh = _i(w, h)
+        out.append(_entry(f"in-{w}x{h}", f'Panorama {w}×{h}"', "Large format (inch)", mw, mh))
+    # drop duplicates that already exist in the standard groups (e.g. cm-30x40, cm-40x60, in-16x20)
+    seen, uniq = set(), []
+    for e in out:
+        key = (e["id"])
+        if key in seen:
+            continue
+        seen.add(key)
+        uniq.append(e)
+    out = uniq
     out += [
         _entry("A6", "A6", "Paper", 105, 148),
         _entry("A5", "A5", "Paper", 148, 210),
         _entry("A4", "A4", "Paper", 210, 297),
         _entry("A3", "A3", "Paper", 297, 420),
         _entry("A2", "A2", "Paper", 420, 594),
+        _entry("A1", "A1", "Paper", 594, 841),
+        _entry("A0", "A0", "Paper", 841, 1189),
+        _entry("B2", "B2", "Paper", 500, 707),
+        _entry("B1", "B1", "Paper", 707, 1000),
         _entry("letter", "US Letter", "Paper", *_i(8.5, 11)),
         _entry("legal", "US Legal", "Paper", *_i(8.5, 14)),
         _entry("tabloid", "Tabloid 11×17", "Paper", *_i(11, 17)),
@@ -73,7 +97,7 @@ def suggest_sizes(photo_w: int, photo_h: int, candidates: list[str] | None = Non
     ap = photo_w / photo_h
     out = []
     for s in SIZES:
-        if s["group"] not in ("Photo prints (inch)", "Photo prints (metric)", "Paper"):
+        if s["group"] not in ("Photo prints (inch)", "Photo prints (metric)", "Paper", "Large format (cm)", "Large format (inch)"):
             continue
         if candidates is not None and s["id"] not in candidates:
             continue

@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, initApi, thumbUrl } from './api';
+import { api, initApi } from './api';
 import ArrangeDialog from './components/ArrangeDialog';
 import Home from './components/Home';
 import { ExportTab, IssueList, PageTab, PhotoTab } from './components/Inspector';
+import LayoutsTab from './components/LayoutsTab';
 import Library from './components/Library';
+import MiniPage from './components/MiniPage';
+import ProfileDialog, { ProfileChip } from './components/ProfileDialog';
 import PageView, { ViewFlags } from './components/PageView';
-import type { Cell, ColorProfile, Crop, ExportOptions, Page, PageAnalysis, Photo, Project, SizeDef } from './types';
-import { DEFAULT_SETTINGS, withZoom } from './util';
+import type { Cell, ColorProfile, Crop, ExportOptions, InfoOptions, LayoutSuggestion, Page, PageAnalysis, Photo, Profile, Project, SizeDef } from './types';
+import { DEFAULT_INFO, DEFAULT_SETTINGS, withZoom } from './util';
 
 const EMPTY: Project = { name: 'Untitled album', photos: [], events: [], pages: [], settings: DEFAULT_SETTINGS };
 const DEFAULT_EXPORT: ExportOptions = { mode: 'dpi', dpi: 300, long_edge_px: 4000, format: 'jpeg', quality: 95, include_bleed: true, crop_marks: false, scope: 'all', range: '', out_dir: '', color_mode: 'srgb', icc_path: '', base_name: '', include_size: false };
@@ -24,25 +27,6 @@ function parseRange(s: string, n: number): number[] {
   return [...out].sort((x, y) => x - y);
 }
 
-function MiniPage({ page, photos }: { page: Page; photos: Map<string, Photo> }) {
-  const s = Math.min(92 / page.width_mm, 84 / page.height_mm), W = page.width_mm * s, H = page.height_mm * s;
-  return (
-    <div className="mini" style={{ width: W, height: H, background: page.bg }}>
-      {page.cells.map((c, i) => {
-        const p = photos.get(c.photo_id); if (!p) return null;
-        const cw = c.w * s, ch = c.h * s;
-        const iw = cw / c.crop.w, ih = ch / c.crop.h;
-        return (
-          <div key={i} className="minicell" style={{ left: c.x * s, top: c.y * s, width: cw, height: ch }}>
-            <img src={thumbUrl(p.id)} style={c.fit === 'contain' ? { width: '100%', height: '100%', objectFit: 'contain' } : { width: iw, height: ih, left: -c.crop.x * iw, top: -c.crop.y * ih }} alt="" draggable={false} />
-          </div>
-        );
-      })}
-      {page.folds.map((f, i) => f.orient === 'v' && <div key={i} className="minifold" style={{ left: f.pos_mm * s }} />)}
-    </div>
-  );
-}
-
 export default function App() {
   const [project, setProject] = useState<Project>(EMPTY);
   const [past, setPast] = useState<Project[]>([]);
@@ -54,7 +38,9 @@ export default function App() {
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [analyses, setAnalyses] = useState<Record<string, PageAnalysis | undefined>>({});
   const [view, setView] = useState<ViewFlags>({ faces: true, safe: true, folds: true, bleed: true });
-  const [tab, setTab] = useState<'page' | 'photo' | 'export'>('page');
+  const [tab, setTab] = useState<'page' | 'layouts' | 'photo' | 'export'>('page');
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [profileOpen, setProfileOpen] = useState(false);
   const [busy, setBusy] = useState<{ label: string; frac?: number } | null>(null);
   const [toast, setToast] = useState<{ msg: string; kind: 'info' | 'error' } | null>(null);
   const [arrangeOpen, setArrangeOpen] = useState(false);
@@ -103,6 +89,7 @@ export default function App() {
         await initApi(); setReady(true);
         const [h, s] = await Promise.all([api.health(), api.sizes()]);
         api.colorProfiles().then(setProfiles).catch(() => {});
+        api.profile().then((p) => { setProfile(p); if (!p.onboarded) setProfileOpen(true); }).catch(() => {});
         setSizes(s); setEngine(`engine ${h.version} · faces: ${h.face_backend}`);
       } catch (e: any) { setReady(true); setEngine('engine offline'); notify(`Cannot reach the Python engine: ${e.message}`, 'error'); }
     })();
@@ -164,6 +151,14 @@ export default function App() {
 
   /* --------------------------------------------------------------- page edits */
   const applyResult = (idx: number, r: { page: Page }) => replacePage(idx, r.page);
+  const applyLayout = (sug: LayoutSuggestion) => {
+    if (!page) return;
+    setCellIdx(null);
+    replacePage(pageIdx, { ...clone(page), cells: clone(sug.cells) });
+    notify(`Layout: ${sug.label}`);
+  };
+  const info: InfoOptions = project.info ?? DEFAULT_INFO;
+  const setInfo = (i: InfoOptions) => setProject((p) => ({ ...p, info: i }));
   const editStyle = (patch: Partial<Page>) => {
     if (!page) return;
     const text = 'title' in patch || 'caption' in patch;
@@ -313,14 +308,15 @@ export default function App() {
     const pgs = idxs.map((i) => project.pages[i]);
     const ids = new Set(pgs.flatMap((p) => p.cells.map((c) => c.photo_id)));
     const opts = { ...exportOpts, base_name: exportOpts.base_name.trim() || project.name };
-    const r = await api.exportPages(pgs, project.photos.filter((p) => ids.has(p.id)), exportOpts.out_dir, opts, idxs.map((i) => i + 1), project.pages.length);
-    const j = await pollJob<{ files: { file: string; w_px: number; h_px: number; overwritten: boolean; color_mode: string; profile: string | null; basic_cmyk: boolean }[] }>(r.job, 'Exporting…');
+    const infoReq = info.enabled ? { enabled: true, album: opts.base_name, customer: project.customer ?? '', notes: project.notes ?? '', created: project.created, include: info.include } : undefined;
+    const r = await api.exportPages(pgs, project.photos.filter((p) => ids.has(p.id)), exportOpts.out_dir, opts, idxs.map((i) => i + 1), project.pages.length, infoReq);
+    const j = await pollJob<{ files: { file: string; w_px: number; h_px: number; overwritten: boolean; color_mode: string; profile: string | null; basic_cmyk: boolean }[]; info_pdf?: string }>(r.job, 'Exporting…');
     if (j.status === 'error') throw new Error(j.errors[0]?.error ?? 'export failed');
     setLastExport(exportOpts.out_dir);
     const files = j.result.files, f = files[0];
     const over = files.filter((x) => x.overwritten).length;
     const names = files.length > 1 ? `${f.file.split(/[\\/]/).pop()} … ${files[files.length - 1].file.split(/[\\/]/).pop()}` : f.file.split(/[\\/]/).pop();
-    notify(`Exported ${files.length} print(s): ${names} · ${f.w_px}×${f.h_px}px ${f.color_mode === 'cmyk' ? `CMYK (${f.basic_cmyk ? 'basic, no ICC profile' : f.profile})` : 'sRGB'}${over ? ` · replaced ${over} existing file(s)` : ''}`, f.basic_cmyk ? 'error' : 'info');
+    notify(`Exported ${files.length} print(s): ${names} · ${f.w_px}×${f.h_px}px ${f.color_mode === 'cmyk' ? `CMYK (${f.basic_cmyk ? 'basic, no ICC profile' : f.profile})` : 'sRGB'}${over ? ` · replaced ${over} existing file(s)` : ''}${j.result.info_pdf ? ` · info sheet: ${j.result.info_pdf.split(/[\\/]/).pop()}` : ''}`, f.basic_cmyk ? 'error' : 'info');
   });
   const showPreview = () => page && guard('Rendering preview…', async () => {
     const cmyk = exportOpts.color_mode === 'cmyk';
@@ -344,15 +340,16 @@ export default function App() {
   /* -------------------------------------------------------------------- render */
   const totals = useMemo(() => Object.values(analyses).reduce((a, x) => ({ c: a.c + (x?.summary.critical ?? 0), w: a.w + (x?.summary.warning ?? 0) }), { c: 0, w: 0 }), [analyses]);
   const selPhoto = page && cellIdx != null ? photos.get(page.cells[cellIdx]?.photo_id) : undefined;
-  useEffect(() => { if (selPhoto) setTab((t) => (t === 'export' ? t : 'photo')); }, [cellIdx]);
+  useEffect(() => { if (selPhoto) setTab((t) => (t === 'export' || t === 'layouts' ? t : 'photo')); }, [cellIdx]);
   useEffect(() => { if (!selPhoto && tab === 'photo') setTab('page'); }, [selPhoto, tab]);
 
   if (screen === 'home') {
     return (
       <>
-        <Home engineStatus={engine} onOpen={openProject} onCreate={createProject} onOpenFile={openFile} notify={notify} refreshKey={homeKey} ready={ready} />
+        <Home profile={profile} onEditProfile={() => setProfileOpen(true)} engineStatus={engine} onOpen={openProject} onCreate={createProject} onOpenFile={openFile} notify={notify} refreshKey={homeKey} ready={ready} />
         {busy && <div className="busy" style={{ bottom: 40 }}><div>{busy.label}</div></div>}
         {toast && <div className={`toast ${toast.kind}`} style={{ bottom: 30 }} onClick={() => setToast(null)}>{toast.msg}</div>}
+        {profileOpen && profile && <ProfileDialog initial={profile} first={!profile.onboarded} onDone={(p) => { setProfile(p); setProfileOpen(false); }} onClose={() => setProfileOpen(false)} />}
       </>
     );
   }
@@ -368,11 +365,12 @@ export default function App() {
         <span className="sep" />
         <button onClick={undo} disabled={!past.length} title="Undo (Ctrl/Cmd+Z)">↶</button>
         <button onClick={redo} disabled={!future.length} title="Redo">↷</button>
-        <button onClick={newPageFromSelection} disabled={!sel.size} title="Put the selected library photos on a new page">+ Page from selection</button>
-        <button onClick={addSelectionToPage} disabled={!sel.size || !page}>Add selection to page</button>
+        <button onClick={newPageFromSelection} disabled={!sel.size} title="Put the selected library photos on a new page">+ New page</button>
+        <button onClick={addSelectionToPage} disabled={!sel.size || !page} title="Add the selected library photos to this page">Add to page</button>
         <span className="sep" />
         <button onClick={showPreview} disabled={!page}>Preview</button>
         <span className="grow" />
+        <ProfileChip profile={profile} onClick={() => setProfileOpen(true)} />
         <input className="projname" value={project.name} title="Project name – also the default name of exported files" onChange={(e) => setProject({ ...project, name: e.target.value })} />
         <span className="saved">{saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Not saved!' : 'Saved ✓'}</span>
         <span className="status">{project.photos.length} photos · {project.pages.length} pages{totals.c ? <b className="bad"> · {totals.c} critical</b> : null}{totals.w ? <b className="meh"> · {totals.w} warnings</b> : null}</span>
@@ -413,19 +411,22 @@ export default function App() {
 
       <aside className="right">
         <div className="tabs">
-          {(['page', 'photo', 'export'] as const).map((t) => <button key={t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)} disabled={t === 'photo' && !selPhoto}>{t}</button>)}
+          {(['page', 'layouts', 'photo', 'export'] as const).map((t) => <button key={t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)} disabled={(t === 'photo' && !selPhoto) || (t === 'layouts' && !page)}>{t}</button>)}
         </div>
         <div className="rscroll">
           {page && tab === 'page' && <PageTab page={page} sizes={sizes} onStyle={editStyle} onGeometry={editGeometry} onResize={resizePage} onApplyAll={applyAll} onRelayout={relayoutPage} onDelete={() => deletePage()} />}
+          {page && tab === 'layouts' && <LayoutsTab page={page} photos={photos} onApply={applyLayout} />}
           {page && tab === 'photo' && selPhoto && cellIdx != null && (
             <PhotoTab page={page} cellIdx={cellIdx} photo={selPhoto} onCell={patchCell} onZoom={onZoom} onRecrop={() => recropCells([cellIdx])} onRemove={removeCell}
               singlePrint={page.cells.length === 1} onSetSize={(id) => resizePage(id)} />
           )}
           {tab === 'export' && <ExportTab opts={exportOpts} setOpts={setExportOpts} pages={project.pages} pageIdx={pageIdx} analyses={analyses} busy={busy ? busy.label : null}
-            projectName={project.name} profiles={profiles} onExport={doExport} onPickDir={pickOutDir} onPickIcc={pickIcc} isElectron={!!window.albphoto} lastFiles={lastExport} onReveal={() => lastExport && window.albphoto?.openPath(lastExport)} onGoto={(i) => { setPageIdx(i); setCellIdx(null); setTab('page'); }} />}
+            projectName={project.name} profiles={profiles} onExport={doExport} onPickDir={pickOutDir} onPickIcc={pickIcc} isElectron={!!window.albphoto} lastFiles={lastExport} onReveal={() => lastExport && window.albphoto?.openPath(lastExport)} onGoto={(i) => { setPageIdx(i); setCellIdx(null); setTab('page'); }}
+            profile={profile} info={info} setInfo={setInfo} customer={project.customer ?? ''} setCustomer={(v) => setProject((p) => ({ ...p, customer: v }))}
+            notes={project.notes ?? ''} setNotes={(v) => setProject((p) => ({ ...p, notes: v }))} onEditProfile={() => setProfileOpen(true)} />}
           {!page && tab !== 'export' && <div className="empty">Nothing to edit yet.</div>}
         </div>
-        {page && tab !== 'export' && (
+        {page && tab !== 'export' && tab !== 'layouts' && (
           <div className="issuebox-wrap">
             <IssueList issues={analysis?.issues ?? []} onPick={(c) => setCellIdx(c)} onFixPage={fixPage} onFixCell={(c) => recropCells([c])} />
             {project.pages.length > 1 && <button className="small" onClick={fixAll}>Auto-fix all pages</button>}
@@ -447,6 +448,7 @@ export default function App() {
         {!project.pages.length && <div className="hint">Pages appear here after Auto-arrange.</div>}
       </footer>
 
+      {profileOpen && profile && <ProfileDialog initial={profile} first={!profile.onboarded} onDone={(p) => { setProfile(p); setProfileOpen(false); }} onClose={() => setProfileOpen(false)} />}
       {arrangeOpen && <ArrangeDialog initial={project.settings} sizes={sizes} photos={project.photos} onRun={runArrange} onClose={() => setArrangeOpen(false)} />}
       {previewUrl && <div className="modal" onMouseDown={() => { URL.revokeObjectURL(previewUrl); setPreviewUrl(null); }}><img className="previewimg" src={previewUrl} alt="Rendered preview" /></div>}
       {busy && <div className="busy"><div>{busy.label}</div>{busy.frac != null && <div className="bar"><i style={{ width: `${Math.round(busy.frac * 100)}%` }} /></div>}</div>}

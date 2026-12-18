@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, thumbUrl } from '../api';
-import type { ProjectSummary } from '../types';
+import type { Profile, ProjectSummary } from '../types';
+import { ProfileChip } from './ProfileDialog';
 
 const MODE: Record<string, string> = { collage: 'Collage pages', spread: 'Photobook spreads', prints: 'Single prints' };
 const ago = (iso: string) => {
@@ -9,9 +10,9 @@ const ago = (iso: string) => {
   return new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 };
 
-interface Props { engineStatus: string; onOpen: (path: string) => void; onCreate: (name: string) => void; onOpenFile: () => void; notify: (m: string, k?: 'info' | 'error') => void; refreshKey: number; ready: boolean }
+interface Props { profile: Profile | null; onEditProfile: () => void; engineStatus: string; onOpen: (path: string) => void; onCreate: (name: string) => void; onOpenFile: () => void; notify: (m: string, k?: 'info' | 'error') => void; refreshKey: number; ready: boolean }
 
-export default function Home({ engineStatus, onOpen, onCreate, onOpenFile, notify, refreshKey, ready }: Props) {
+export default function Home({ profile, onEditProfile, engineStatus, onOpen, onCreate, onOpenFile, notify, refreshKey, ready }: Props) {
   const [items, setItems] = useState<ProjectSummary[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [dir, setDir] = useState('');
@@ -37,6 +38,7 @@ export default function Home({ engineStatus, onOpen, onCreate, onOpenFile, notif
           <div className="dim">Your albums</div>
         </div>
         <span className="grow" />
+        <ProfileChip profile={profile} onClick={onEditProfile} />
         <button onClick={onOpenFile}>Open file…</button>
         {naming ? (
           <span className="newform">

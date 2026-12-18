@@ -1,4 +1,4 @@
-import type { ColorProfile, ExportOptions, Issue, Page, PageOutput, Photo, Project, ProjectSummary, Settings, SizeDef, EventT } from './types';
+import type { ColorProfile, ExportOptions, Issue, LayoutSuggestion, Page, PageOutput, Photo, Profile, Project, ProjectSummary, Settings, SizeDef, EventT } from './types';
 
 let base = 'http://127.0.0.1:8765';
 let token = '';
@@ -44,8 +44,12 @@ export const api = {
     req<PageResult>('/api/page/new', { photo_ids, photos: photo_ids.map((i) => photos.get(i)).filter(Boolean), settings, size_id }),
   suggest: (photo: Photo) => req<{ size_id: string; label: string; crop_loss: number; effective_dpi: number; dpi_ok: boolean; orientation: string }[]>('/api/photo/suggest-sizes', { photo }),
   exportPlan: (pages: Page[], options: Partial<ExportOptions>) => req<(PageOutput & { page_id: string })[]>('/api/export/plan', { pages, options }),
-  exportPages: (pages: Page[], photos: Photo[], out_dir: string, options: Partial<ExportOptions>, numbers: number[], total: number) =>
-    req<{ job: string; total: number }>('/api/export', { pages, photos, out_dir, options, numbers, total }),
+  exportPages: (pages: Page[], photos: Photo[], out_dir: string, options: Partial<ExportOptions>, numbers: number[], total: number, info?: unknown) =>
+    req<{ job: string; total: number }>('/api/export', { pages, photos, out_dir, options, numbers, total, info }),
+  suggestLayouts: (page: Page, photos: Map<string, Photo>, limit = 12, offset = 0) =>
+    req<{ suggestions: LayoutSuggestion[]; total: number }>('/api/page/suggest', { page, photos: subset(page, photos), limit, offset }),
+  profile: () => req<Profile>('/api/profile'),
+  saveProfile: (patch: Partial<Omit<Profile, 'logo'>> & { logo?: string; remove_logo?: boolean }) => req<Profile>('/api/profile', patch),
   colorProfiles: () => req<{ profiles: ColorProfile[]; default_cmyk: string | null }>('/api/color/profiles'),
   projects: () => req<{ dir: string; projects: ProjectSummary[] }>('/api/projects'),
   newProject: (name: string) => req<{ path: string; project: Project }>('/api/projects/new', { name }),

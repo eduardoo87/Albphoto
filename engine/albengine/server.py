@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 
-from . import __version__, analysis, arrange, color, faces, layout, projects, render, safety, sizes
+from . import __version__, analysis, arrange, color, faces, infosheet, layout, profile, projects, render, safety, sizes, suggest
 
 CACHE_DIR = Path(os.environ.get("ALB_CACHE", Path.home() / ".albphoto-cache"))
 TOKEN = os.environ.get("ALB_TOKEN", "")
@@ -193,6 +193,28 @@ def recrop(body: dict):
     return {"page": page, "issues": issues, "summary": safety.summarize(issues)}
 
 
+@app.post("/api/page/suggest")
+def suggest_layouts(body: dict):
+    """A varied, ranked list of alternative layouts for the photos already on this page (nothing is changed)."""
+    page, pb = body["page"], _by_id(body["photos"])
+    ids = [c["photo_id"] for c in page["cells"]]
+    chunk = [pb[i] for i in ids if i in pb]
+    return suggest.suggest_layouts(page, chunk, arrange.hero_weights(chunk), limit=int(body.get("limit", 12)), offset=int(body.get("offset", 0)))
+
+
+@app.get("/api/profile")
+def get_profile():
+    return profile.public()
+
+
+@app.post("/api/profile")
+def set_profile(body: dict):
+    try:
+        return profile.save(body)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.post("/api/page/new")
 def new_page(body: dict):
     """Create a page from the album settings and lay the given photos out on it."""
@@ -209,7 +231,7 @@ def new_page(body: dict):
 
 
 @app.post("/api/photo/suggest-sizes")
-def suggest(body: dict):
+def suggest_print_sizes(body: dict):
     p = body["photo"]
     return sizes.suggest_sizes(p["w"], p["h"], body.get("candidates"), body.get("min_dpi", 200.0))
 
@@ -236,7 +258,12 @@ def export(body: dict):
         try:
             def prog(n, total):
                 job["done"] = n
-            job["result"] = {"files": render.export_pages(pages, pb, body["out_dir"], opts, prog, body.get("numbers"), body.get("total"))}
+            numbers = body.get("numbers")
+            files = render.export_pages(pages, pb, body["out_dir"], opts, prog, numbers, body.get("total"))
+            job["result"] = {"files": files}
+            info = body.get("info") or {}
+            if info.get("enabled"):
+                job["result"]["info_pdf"] = _write_info_sheet(info, pages, numbers or list(range(1, len(pages) + 1)), files, opts, body["out_dir"])
             job["status"] = "done"
         except Exception as e:
             job["status"] = "error"
@@ -244,6 +271,28 @@ def export(body: dict):
 
     POOL.submit(run)
     return {"job": job["id"], "total": len(pages)}
+
+
+def _write_info_sheet(info: dict, pages: list[dict], numbers: list[int], files: list[dict], opts: dict, out_dir: str) -> str:
+    from datetime import date, datetime
+    prof = profile.load()
+    try:
+        created = datetime.fromisoformat(info["created"]).date() if info.get("created") else date.today()
+    except ValueError:
+        created = date.today()
+    first = files[0] if files else {}
+    specs = {"dpi": first.get("dpi"), "w_px": first.get("w_px"), "h_px": first.get("h_px"), "color_mode": first.get("color_mode"),
+             "profile": first.get("profile") if not first.get("basic_cmyk") else None, "format": opts.get("format", "jpeg"),
+             "include_bleed": bool(opts.get("include_bleed")), "bleed_mm": max((p.get("bleed_mm", 0) for p in pages), default=0),
+             "crop_marks": bool(opts.get("crop_marks"))}
+    names = [f["file"] for f in files if f.get("file")]
+    names = list(dict.fromkeys(names))
+    stem = render._safe(opts.get("base_name") or info.get("album") or "album")
+    path = str(Path(out_dir) / f"{stem}_album-info.pdf")
+    lg = profile.logo_path()
+    return infosheet.build_info_pdf(path, album=info.get("album") or opts.get("base_name") or "", customer=info.get("customer", ""),
+                                    notes=info.get("notes", ""), created=created, pages=pages, numbers=numbers, files=names, specs=specs,
+                                    profile=prof, logo_file=str(lg) if lg else None, include=info.get("include"), language=prof["language"])
 
 
 @app.post("/api/export/plan")
@@ -314,6 +363,18 @@ def load_project(body: dict):
     return {"project": proj, "missing": missing}
 
 
+def _selftest() -> int:
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        pg = arrange.make_page({**arrange.DEFAULT_SETTINGS}, 297, 210)
+        out = infosheet.build_info_pdf(str(Path(d) / "t.pdf"), album="Ștefan – Nuntă", customer="Ana", pages=[pg], numbers=[1],
+                                       profile={"name": "Ș Photography", "language": "ro"}, language="ro")
+        ok = Path(out).read_bytes()[:5] == b"%PDF-"
+    print("selftest:", "ok" if ok else "FAILED")
+    return 0 if ok else 1
+
+
 def main() -> None:
     import argparse
 
@@ -322,7 +383,10 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--cache", default=None)
+    ap.add_argument("--selftest", action="store_true", help="check that bundled fonts / PDF writer work, then exit (used by CI on the frozen build)")
     args = ap.parse_args()
+    if args.selftest:
+        raise SystemExit(_selftest())
     if args.cache:
         global CACHE_DIR
         CACHE_DIR = Path(args.cache)
