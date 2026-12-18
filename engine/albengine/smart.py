@@ -112,9 +112,19 @@ def download(progress: Callable[[int, int], None] | None = None, cancel: Callabl
 
 
 def _get_net():
+    """ONNX Runtime when available (exact, and handles the model's dynamic shapes on every OpenCV version), else OpenCV's own
+    ONNX reader (works on OpenCV >= 5 only - the Intel-Mac wheel is still 4.x)."""
     global _net
     if _net is None:
-        _net = cv2.dnn.readNetFromONNX(str(model_path()))
+        try:
+            import onnxruntime as ort
+
+            so = ort.SessionOptions()
+            so.log_severity_level = 3
+            sess = ort.InferenceSession(str(model_path()), so, providers=["CPUExecutionProvider"])
+            _net = ("ort", sess, sess.get_inputs()[0].name)
+        except ImportError:
+            _net = ("cv", cv2.dnn.readNetFromONNX(str(model_path())), None)
     return _net
 
 
@@ -140,10 +150,14 @@ def embed(img: Image.Image) -> np.ndarray:
     w, h = im.size
     l, t = (w - 224) // 2, (h - 224) // 2
     a = (np.asarray(im.crop((l, t, l + 224, t + 224)), dtype="float32") / 255 - _MEAN) / _STD
-    with _lock:                                           # OpenCV nets are not thread-safe; inference itself is multi-threaded
-        net = _get_net()
-        net.setInput(a.transpose(2, 0, 1)[None].copy())
-        v = net.forward().astype("float32").ravel()
+    x = np.ascontiguousarray(a.transpose(2, 0, 1)[None])
+    with _lock:                                           # one inference at a time (OpenCV nets are not thread-safe); each one is multi-threaded
+        kind, net, name = _get_net()
+        if kind == "ort":
+            v = net.run(None, {name: x})[0].astype("float32").ravel()
+        else:
+            net.setInput(x)
+            v = net.forward().astype("float32").ravel()
     return v / (float(np.linalg.norm(v)) or 1.0)
 
 

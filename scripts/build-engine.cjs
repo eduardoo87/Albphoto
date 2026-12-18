@@ -22,7 +22,7 @@ const args = [
   '--distpath', path.join(root, 'engine-dist-tmp'), '--workpath', path.join(root, 'build', 'pyi'), '--specpath', path.join(root, 'build'),
   '--paths', path.join(root, 'engine'),
   '--add-data', `${path.join(root, 'engine', 'albengine', 'models')}${sep}albengine/models`,
-  '--collect-all', 'mediapipe', '--collect-submodules', 'uvicorn', '--hidden-import', 'pillow_heif', '--hidden-import', 'img2pdf', '--collect-submodules', 'reportlab', '--collect-data', 'reportlab',
+  '--collect-all', 'mediapipe', '--collect-submodules', 'uvicorn', '--hidden-import', 'pillow_heif', '--hidden-import', 'img2pdf', '--collect-all', 'onnxruntime', '--collect-submodules', 'reportlab', '--collect-data', 'reportlab',
   path.join(root, 'engine', 'run_engine.py'),
 ];
 run(py, args);
