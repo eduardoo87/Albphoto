@@ -20,8 +20,8 @@ React canvas / inspector                              EXIF · faces · quality �
 | **Auto layout** | Collage pages, photobook **spreads**, or single prints. Layouts are searched exhaustively (≤5 photos) or by sampling, scored on cropping, faces, size balance (best shot gets to be the hero), tiny cells, resolution and folds. Reading order follows the timeline. |
 | **Face-safe folds & cuts** | Faces are detected per photo. Every page knows its **fold / gutter / cut lines** and **trim edge**. A face that a fold, cut line or trim cuts through is **critical**; a face within the safety band (default 8 mm of a fold, 3 mm of an edge) is a **warning**. The layout search avoids these, **Auto-fix** re-pans crops and swaps photos, and the UI shows overlays, per-page dots in the page strip, a project-wide count and a print-safety report in the Export tab. |
 | **Per-print customisation** | Every page has its own size/orientation, margins (each side), gap, bleed, full-bleed, background, border, corner radius, caption, fold positions, min dpi and dpi override. Every photo can be panned, zoomed, set to fill/fit, have its own border/radius, or be crop-locked. Drag a photo handle to swap, drop library photos on a cell. Undo/redo. |
-| **Export** | By **dpi** (150/200/300/400/600/custom) or by **exact pixels** (long edge). JPEG, TIFF (LZW), PNG, or one multi-page PDF at true physical size. Optional bleed, crop marks and fold ticks, sRGB profile embedded, or your own ICC profile (including CMYK lab profiles). Shows the exact pixel size per page before you export. |
-| **Projects** | `.albphoto` JSON (photo analysis is stored, so re-opening is instant). |
+| **Export** | By **dpi** (150/200/300/400/600/custom) or by **exact pixels** (long edge). JPEG, TIFF (LZW), PNG (sRGB only), or one multi-page PDF at true physical size. Optional bleed, crop marks and fold ticks. **Colour: sRGB or CMYK** – CMYK uses an ICC profile (the OS's, e.g. SWOP, picked automatically, or your print lab's `.icc`), and Preview soft-proofs it. **File names** are numbered per print from the project name: `Summer in Lisbon_01.jpg`, `_02`, … (a partial export keeps each print's album number; optional size suffix; PDF is `<name>.pdf`). Shows the exact pixel size per page before you export. |
+| **Projects** | The app opens on a **project list** (cover photo, pages, photos, last edited) with New, Open file, Rename, Duplicate and Delete (deleted projects go to a `.trash` folder, photos are never touched). Projects live in `Documents/Albphoto Projects` as `.albphoto` JSON and **autosave** as you work; the photo analysis is stored, so re-opening is instant. |
 
 ## Run it (development)
 
@@ -91,7 +91,8 @@ which is **not committed** (image licensing) – drop any portrait there to enab
   under Linux/xvfb.
 * **Not verified**: running on macOS or Windows, the PyInstaller/electron-builder installers (code signing and
   notarisation are not set up), HEIC files (decoder is wired in but not exercised), and CMYK ICC conversion
-  (code path exists; no CMYK profile was available to test).
+  (tested here with Ghostscript's SWOP profile for JPEG, TIFF and PDF; not tested with a real lab profile, and not on macOS/Windows where the profile discovery looks in the system ColorSync / colour folders).
+* CMYK needs a profile to be accurate. None is bundled (the only freely available ones are AGPL); the app uses the system's, or one you choose, or – with a warning – a basic uncalibrated conversion.
 * Faces are detected with MediaPipe, which is much better than Haar but still misses tiny or heavily rotated faces.
   Faces smaller than ~0.15 % of the image area are ignored for fold decisions.
 * Not built yet: RAW files, text/decorative embellishments beyond a caption, rotating individual photos, gang-printing

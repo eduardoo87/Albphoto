@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, initApi, thumbUrl } from './api';
 import ArrangeDialog from './components/ArrangeDialog';
+import Home from './components/Home';
 import { ExportTab, IssueList, PageTab, PhotoTab } from './components/Inspector';
 import Library from './components/Library';
 import PageView, { ViewFlags } from './components/PageView';
-import type { Cell, Crop, ExportOptions, Page, PageAnalysis, Photo, Project, SizeDef } from './types';
+import type { Cell, ColorProfile, Crop, ExportOptions, Page, PageAnalysis, Photo, Project, SizeDef } from './types';
 import { DEFAULT_SETTINGS, withZoom } from './util';
 
 const EMPTY: Project = { name: 'Untitled album', photos: [], events: [], pages: [], settings: DEFAULT_SETTINGS };
-const DEFAULT_EXPORT: ExportOptions = { mode: 'dpi', dpi: 300, long_edge_px: 4000, format: 'jpeg', quality: 95, include_bleed: true, crop_marks: false, icc: 'srgb', scope: 'all', range: '', out_dir: '' };
+const DEFAULT_EXPORT: ExportOptions = { mode: 'dpi', dpi: 300, long_edge_px: 4000, format: 'jpeg', quality: 95, include_bleed: true, crop_marks: false, scope: 'all', range: '', out_dir: '', color_mode: 'srgb', icc_path: '', base_name: '', include_size: false };
 const clone = <T,>(x: T): T => JSON.parse(JSON.stringify(x));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -58,6 +59,11 @@ export default function App() {
   const [toast, setToast] = useState<{ msg: string; kind: 'info' | 'error' } | null>(null);
   const [arrangeOpen, setArrangeOpen] = useState(false);
   const [exportOpts, setExportOpts] = useState<ExportOptions>(DEFAULT_EXPORT);
+  const [ready, setReady] = useState(false);
+  const [screen, setScreen] = useState<'home' | 'editor'>('home');
+  const [homeKey, setHomeKey] = useState(0);
+  const [saveState, setSaveState] = useState<'saved' | 'saving' | 'error'>('saved');
+  const [profiles, setProfiles] = useState<{ profiles: ColorProfile[]; default_cmyk: string | null }>({ profiles: [], default_cmyk: null });
   const [lastExport, setLastExport] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const dragSnap = useRef<Project | null>(null);
@@ -94,10 +100,11 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
-        await initApi();
+        await initApi(); setReady(true);
         const [h, s] = await Promise.all([api.health(), api.sizes()]);
+        api.colorProfiles().then(setProfiles).catch(() => {});
         setSizes(s); setEngine(`engine ${h.version} · faces: ${h.face_backend}`);
-      } catch (e: any) { setEngine('engine offline'); notify(`Cannot reach the Python engine: ${e.message}`, 'error'); }
+      } catch (e: any) { setReady(true); setEngine('engine offline'); notify(`Cannot reach the Python engine: ${e.message}`, 'error'); }
     })();
   }, [notify]);
 
@@ -260,41 +267,66 @@ export default function App() {
   };
 
   /* --------------------------------------------------------------- file ops */
-  const save = async (as = false) => {
-    let path = project.path;
-    if (!path || as) {
-      path = window.albphoto ? (await window.albphoto.saveProjectPath(`${project.name}.albphoto`)) ?? undefined : window.prompt('Save project to (absolute path):', `${project.name}.albphoto`) ?? undefined;
-      if (!path) return;
-    }
-    const name = path.split(/[\\/]/).pop()!.replace(/\.albphoto$/, '');
-    const proj = { ...project, path, name };
-    await guard('Saving…', async () => { await api.saveProject(path!, proj); setProject(proj); notify(`Saved ${path}`); });
+  const savedJson = useRef('');
+  const flushSave = useCallback(async () => {
+    const cur = projRef.current;
+    if (!cur.path) return;
+    const json = JSON.stringify(cur);
+    if (json === savedJson.current) return;
+    setSaveState('saving');
+    try { await api.saveProject(cur.path, cur); savedJson.current = json; setSaveState('saved'); }
+    catch (e: any) { setSaveState('error'); notify(`Could not save: ${e.message ?? e}`, 'error'); }
+  }, [notify]);
+  useEffect(() => {          // autosave 1.2 s after the last change
+    if (screen !== 'editor' || !project.path) return;
+    const t = setTimeout(flushSave, 1200);
+    return () => clearTimeout(t);
+  }, [project, screen, flushSave]);
+
+  const enterEditor = (p: Project, path: string) => {
+    analysisKey.current = {}; setAnalyses({});
+    setPast([]); setFuture([]); setPageIdx(0); setCellIdx(null); setSel(new Set()); setLastExport(null);
+    const proj = { ...p, path };
+    savedJson.current = JSON.stringify(proj);
+    setSaveState('saved'); setProject(proj); setScreen('editor');
   };
-  const open = async () => {
+  const openProject = (path: string) => guard('Opening…', async () => {
+    const r = await api.loadProject(path);
+    enterEditor(r.project, path);
+    if (r.missing.length) notify(`${r.missing.length} photo file(s) are missing from disk`, 'error');
+  });
+  const createProject = (name: string) => guard('Creating…', async () => { const r = await api.newProject(name); enterEditor(r.project, r.path); });
+  const openFile = async () => {
     const path = window.albphoto ? await window.albphoto.openProjectPath() : window.prompt('Project file path:');
-    if (!path) return;
-    await guard('Opening…', async () => {
-      const r = await api.loadProject(path);
-      analysisKey.current = {}; setAnalyses({});
-      setPast([]); setFuture([]); setProject({ ...r.project, path }); setPageIdx(0); setCellIdx(null);
-      if (r.missing.length) notify(`${r.missing.length} photo file(s) are missing from disk`, 'error');
-    });
+    if (path) openProject(path);
   };
+  const goHome = async () => { await flushSave(); setScreen('home'); setHomeKey((k) => k + 1); };
+
   const pickOutDir = async () => { const d = await window.albphoto?.pickFolder('Export folder'); if (d) setExportOpts((o) => ({ ...o, out_dir: d })); };
-  const pickIcc = async () => { const f = await window.albphoto?.pickIcc(); if (f) setExportOpts((o) => ({ ...o, icc: f })); else if (!window.albphoto) { const v = window.prompt('ICC profile path'); if (v) setExportOpts((o) => ({ ...o, icc: v })); } };
+  const pickIcc = async () => {
+    const f = window.albphoto ? await window.albphoto.pickIcc() : window.prompt('ICC profile path');
+    if (f) setExportOpts((o) => ({ ...o, icc_path: f }));
+  };
   const doExport = () => guard('Exporting…', async () => {
     const idxs = exportOpts.scope === 'all' ? project.pages.map((_, i) => i) : exportOpts.scope === 'current' ? [pageIdx] : parseRange(exportOpts.range, project.pages.length);
     if (!idxs.length) { notify('No pages selected', 'error'); return; }
     const pgs = idxs.map((i) => project.pages[i]);
     const ids = new Set(pgs.flatMap((p) => p.cells.map((c) => c.photo_id)));
-    const r = await api.exportPages(pgs, project.photos.filter((p) => ids.has(p.id)), exportOpts.out_dir, exportOpts);
-    const j = await pollJob<{ files: { file: string; w_px: number; h_px: number }[] }>(r.job, 'Exporting…');
+    const opts = { ...exportOpts, base_name: exportOpts.base_name.trim() || project.name };
+    const r = await api.exportPages(pgs, project.photos.filter((p) => ids.has(p.id)), exportOpts.out_dir, opts, idxs.map((i) => i + 1), project.pages.length);
+    const j = await pollJob<{ files: { file: string; w_px: number; h_px: number; overwritten: boolean; color_mode: string; profile: string | null; basic_cmyk: boolean }[] }>(r.job, 'Exporting…');
     if (j.status === 'error') throw new Error(j.errors[0]?.error ?? 'export failed');
     setLastExport(exportOpts.out_dir);
-    const f = j.result.files[0];
-    notify(`Exported ${j.result.files.length} page(s)${f ? ` · first: ${f.w_px}×${f.h_px}px` : ''}`);
+    const files = j.result.files, f = files[0];
+    const over = files.filter((x) => x.overwritten).length;
+    const names = files.length > 1 ? `${f.file.split(/[\\/]/).pop()} … ${files[files.length - 1].file.split(/[\\/]/).pop()}` : f.file.split(/[\\/]/).pop();
+    notify(`Exported ${files.length} print(s): ${names} · ${f.w_px}×${f.h_px}px ${f.color_mode === 'cmyk' ? `CMYK (${f.basic_cmyk ? 'basic, no ICC profile' : f.profile})` : 'sRGB'}${over ? ` · replaced ${over} existing file(s)` : ''}`, f.basic_cmyk ? 'error' : 'info');
   });
-  const showPreview = () => page && guard('Rendering preview…', async () => { setPreviewUrl(await api.preview(clone(page), photos, 1800)); });
+  const showPreview = () => page && guard('Rendering preview…', async () => {
+    const cmyk = exportOpts.color_mode === 'cmyk';
+    setPreviewUrl(await api.preview(clone(page), photos, 1800, exportOpts, cmyk));
+    if (cmyk) notify('Preview is soft-proofed for CMYK (colours as the print will roughly look)');
+  });
 
   /* --------------------------------------------------------------- shortcuts */
   useEffect(() => {
@@ -302,7 +334,7 @@ export default function App() {
       const tag = (e.target as HTMLElement).tagName;
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
-      else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
+      else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); flushSave(); }
       else if (e.key === 'ArrowRight') setPageIdx((i) => Math.min(project.pages.length - 1, i + 1));
       else if (e.key === 'ArrowLeft') setPageIdx((i) => Math.max(0, i - 1));
     };
@@ -315,9 +347,20 @@ export default function App() {
   useEffect(() => { if (selPhoto) setTab((t) => (t === 'export' ? t : 'photo')); }, [cellIdx]);
   useEffect(() => { if (!selPhoto && tab === 'photo') setTab('page'); }, [selPhoto, tab]);
 
+  if (screen === 'home') {
+    return (
+      <>
+        <Home engineStatus={engine} onOpen={openProject} onCreate={createProject} onOpenFile={openFile} notify={notify} refreshKey={homeKey} ready={ready} />
+        {busy && <div className="busy" style={{ bottom: 40 }}><div>{busy.label}</div></div>}
+        {toast && <div className={`toast ${toast.kind}`} style={{ bottom: 30 }} onClick={() => setToast(null)}>{toast.msg}</div>}
+      </>
+    );
+  }
+
   return (
     <div className="app">
       <header className="toolbar">
+        <button className="back" onClick={goHome} title="Back to your projects">← Projects</button>
         <div className="brand">◧ Albphoto</div>
         <button onClick={importPhotosBtn}>Import photos</button>
         <button onClick={importFolder}>Import folder</button>
@@ -329,10 +372,9 @@ export default function App() {
         <button onClick={addSelectionToPage} disabled={!sel.size || !page}>Add selection to page</button>
         <span className="sep" />
         <button onClick={showPreview} disabled={!page}>Preview</button>
-        <button onClick={open}>Open</button>
-        <button onClick={() => save()}>Save</button>
         <span className="grow" />
-        <input className="projname" value={project.name} onChange={(e) => setProject({ ...project, name: e.target.value })} />
+        <input className="projname" value={project.name} title="Project name – also the default name of exported files" onChange={(e) => setProject({ ...project, name: e.target.value })} />
+        <span className="saved">{saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Not saved!' : 'Saved ✓'}</span>
         <span className="status">{project.photos.length} photos · {project.pages.length} pages{totals.c ? <b className="bad"> · {totals.c} critical</b> : null}{totals.w ? <b className="meh"> · {totals.w} warnings</b> : null}</span>
       </header>
 
@@ -380,7 +422,7 @@ export default function App() {
               singlePrint={page.cells.length === 1} onSetSize={(id) => resizePage(id)} />
           )}
           {tab === 'export' && <ExportTab opts={exportOpts} setOpts={setExportOpts} pages={project.pages} pageIdx={pageIdx} analyses={analyses} busy={busy ? busy.label : null}
-            onExport={doExport} onPickDir={pickOutDir} onPickIcc={pickIcc} isElectron={!!window.albphoto} lastFiles={lastExport} onReveal={() => lastExport && window.albphoto?.openPath(lastExport)} onGoto={(i) => { setPageIdx(i); setCellIdx(null); setTab('page'); }} />}
+            projectName={project.name} profiles={profiles} onExport={doExport} onPickDir={pickOutDir} onPickIcc={pickIcc} isElectron={!!window.albphoto} lastFiles={lastExport} onReveal={() => lastExport && window.albphoto?.openPath(lastExport)} onGoto={(i) => { setPageIdx(i); setCellIdx(null); setTab('page'); }} />}
           {!page && tab !== 'export' && <div className="empty">Nothing to edit yet.</div>}
         </div>
         {page && tab !== 'export' && (

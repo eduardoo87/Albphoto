@@ -1,4 +1,4 @@
-import type { ExportOptions, Issue, Page, PageOutput, Photo, Project, Settings, SizeDef, EventT } from './types';
+import type { ColorProfile, ExportOptions, Issue, Page, PageOutput, Photo, Project, ProjectSummary, Settings, SizeDef, EventT } from './types';
 
 let base = 'http://127.0.0.1:8765';
 let token = '';
@@ -44,11 +44,18 @@ export const api = {
     req<PageResult>('/api/page/new', { photo_ids, photos: photo_ids.map((i) => photos.get(i)).filter(Boolean), settings, size_id }),
   suggest: (photo: Photo) => req<{ size_id: string; label: string; crop_loss: number; effective_dpi: number; dpi_ok: boolean; orientation: string }[]>('/api/photo/suggest-sizes', { photo }),
   exportPlan: (pages: Page[], options: Partial<ExportOptions>) => req<(PageOutput & { page_id: string })[]>('/api/export/plan', { pages, options }),
-  exportPages: (pages: Page[], photos: Photo[], out_dir: string, options: Partial<ExportOptions>) => req<{ job: string; total: number }>('/api/export', { pages, photos, out_dir, options }),
+  exportPages: (pages: Page[], photos: Photo[], out_dir: string, options: Partial<ExportOptions>, numbers: number[], total: number) =>
+    req<{ job: string; total: number }>('/api/export', { pages, photos, out_dir, options, numbers, total }),
+  colorProfiles: () => req<{ profiles: ColorProfile[]; default_cmyk: string | null }>('/api/color/profiles'),
+  projects: () => req<{ dir: string; projects: ProjectSummary[] }>('/api/projects'),
+  newProject: (name: string) => req<{ path: string; project: Project }>('/api/projects/new', { name }),
+  renameProject: (path: string, name: string) => req<ProjectSummary>('/api/projects/rename', { path, name }),
+  duplicateProject: (path: string) => req<ProjectSummary>('/api/projects/duplicate', { path }),
+  deleteProject: (path: string) => req<{ ok: boolean }>('/api/projects/delete', { path }),
   saveProject: (path: string, project: Project) => req<{ ok: boolean }>('/api/project/save', { path, project }),
   loadProject: (path: string) => req<{ project: Project; missing: string[] }>('/api/project/load', { path }),
-  async preview(page: Page, photos: Map<string, Photo>, long_px = 1600): Promise<string> {
-    const r = await fetch(base + '/api/preview', { method: 'POST', headers: { 'content-type': 'application/json', 'x-alb-token': token }, body: JSON.stringify({ page, photos: subset(page, photos), long_px }) });
+  async preview(page: Page, photos: Map<string, Photo>, long_px = 1600, exportOpts?: Partial<ExportOptions>, soft_proof = false): Promise<string> {
+    const r = await fetch(base + '/api/preview', { method: 'POST', headers: { 'content-type': 'application/json', 'x-alb-token': token }, body: JSON.stringify({ page, photos: subset(page, photos), long_px, export: exportOpts ? { ...exportOpts, include_bleed: false, crop_marks: false } : undefined, soft_proof }) });
     if (!r.ok) throw new Error(await r.text());
     return URL.createObjectURL(await r.blob());
   },

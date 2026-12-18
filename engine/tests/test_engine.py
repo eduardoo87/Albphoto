@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from albengine import analysis, arrange, faces, layout, render, safety, sizes, timeline
+from albengine import analysis, arrange, color, faces, layout, render, safety, sizes, timeline
 from albengine.metadata import read_metadata, time_from_filename
 from conftest import make_photo
 
@@ -239,25 +239,122 @@ def test_export_pdf_and_tiff(analyzed, tmp_path):
     assert Image.open(rec[0]["file"]).format == "TIFF"
 
 
-@pytest.mark.parametrize("icc,expect_profile", [("srgb", True), ("none", False), (None, True)])
-def test_icc_option_values_used_by_the_ui(analyzed, tmp_path, icc, expect_profile):
+@pytest.mark.parametrize("opts,expect_profile", [({"color_mode": "srgb"}, True), ({"color_mode": "srgb", "icc": "none"}, False), ({}, True)])
+def test_srgb_options_used_by_the_ui(analyzed, tmp_path, opts, expect_profile):
     photos, _ = analyzed
     res = arrange.build_album(photos, {"size_id": "A5"})
     pb = {p["id"]: p for p in res["photos"]}
-    rec = render.export_pages(res["pages"][:1], pb, str(tmp_path), {"dpi": 72, "format": "jpeg", "icc": icc})
+    rec = render.export_pages(res["pages"][:1], pb, str(tmp_path), {"dpi": 72, "format": "jpeg", **opts})
     assert bool(Image.open(rec[0]["file"]).info.get("icc_profile")) is expect_profile
+    assert rec[0]["color_mode"] == "srgb"
 
 
-def test_custom_cmyk_profile_export(analyzed, tmp_path):
-    """A user-supplied CMYK ICC profile converts the output (we synthesise a profile with littlecms)."""
+def test_export_numbering_uses_project_name_and_album_position(analyzed, tmp_path):
+    photos, _ = analyzed
+    res = arrange.build_album(photos, {"mode": "prints", "skip_blurry": False, "skip_duplicates": False, "margin_mm": 0})
+    pb = {p["id"]: p for p in res["photos"]}
+    pages = res["pages"]
+    assert len(pages) >= 12
+    rec = render.export_pages(pages[:2], pb, str(tmp_path / "a"), {"dpi": 40, "base_name": "Summer in Lisbon"})
+    assert [Path(r["file"]).name for r in rec] == ["Summer_in_Lisbon_01.jpg", "Summer_in_Lisbon_02.jpg"]
+    # a partial export keeps each print's position in the album (03, 04) rather than renumbering from 01
+    rec = render.export_pages(pages[2:4], pb, str(tmp_path / "b"), {"dpi": 40, "base_name": "Trip", "include_size": True},
+                              numbers=[3, 4], total=len(pages))
+    names = [Path(r["file"]).name for r in rec]
+    assert names[0].startswith("Trip_03_") and names[1].startswith("Trip_04_")
+    # re-exporting over the same names is reported, not silent
+    rec = render.export_pages(pages[2:3], pb, str(tmp_path / "b"), {"dpi": 40, "base_name": "Trip", "include_size": True}, numbers=[3], total=len(pages))
+    assert rec[0]["overwritten"] is True
+    # 3-digit padding for big albums
+    assert render.export_names(120, [7], {"base_name": "X"}, [pages[0]]) == ["X_007"]
+
+
+def test_pdf_name_whole_vs_partial(analyzed, tmp_path):
+    photos, _ = analyzed
+    res = arrange.build_album(photos, {"size_id": "A5", "min_per_page": 2, "max_per_page": 4})
+    pb = {p["id"]: p for p in res["photos"]}
+    n = len(res["pages"])
+    rec = render.export_pages(res["pages"], pb, str(tmp_path / "all"), {"dpi": 40, "format": "pdf", "base_name": "My Album"})
+    assert Path(rec[0]["file"]).name == "My_Album.pdf"
+    rec = render.export_pages(res["pages"][1:3], pb, str(tmp_path / "part"), {"dpi": 40, "format": "pdf", "base_name": "My Album"}, numbers=[2, 3], total=n)
+    assert Path(rec[0]["file"]).name == "My_Album_02-03.pdf"
+
+
+needs_cmyk = pytest.mark.skipif(color.default_cmyk_profile() is None, reason="no CMYK ICC profile installed on this machine")
+
+
+@needs_cmyk
+@pytest.mark.parametrize("fmt", ["jpeg", "tiff"])
+def test_cmyk_export_is_colour_managed_and_roundtrips(analyzed, tmp_path, fmt):
+    from PIL import ImageCms, ImageChops, ImageStat
+    photos, _ = analyzed
+    res = arrange.build_album(photos, {"size_id": "A5"})
+    pb = {p["id"]: p for p in res["photos"]}
+    page = res["pages"][0]
+    rgb = render.render_page(page, pb, {"dpi": 60, "include_bleed": True})
+    rec = render.export_pages([page], pb, str(tmp_path), {"dpi": 60, "format": fmt, "color_mode": "cmyk"})
+    assert rec[0]["color_mode"] == "cmyk" and rec[0]["profile"] and not rec[0]["basic_cmyk"]
+    im = Image.open(rec[0]["file"])
+    assert im.mode == "CMYK" and im.info.get("icc_profile") and round(im.info["dpi"][0]) == 60
+    # converting the CMYK file back through its embedded profile must resemble the original RGB render
+    prof = ImageCms.ImageCmsProfile(__import__("io").BytesIO(im.info["icc_profile"]))
+    back = ImageCms.profileToProfile(im, prof, ImageCms.createProfile("sRGB"), outputMode="RGB")
+    diff = ImageStat.Stat(ImageChops.difference(back, rgb)).mean
+    assert max(diff) < 22, diff           # gamut clipping allowed, but nothing like a wrong/inverted conversion
+    # and a naive 'inverted' reading would be wildly off – guard against Adobe-inversion mistakes
+    assert max(ImageStat.Stat(ImageChops.difference(im.convert("RGB"), rgb)).mean) > 0
+
+
+@needs_cmyk
+def test_cmyk_pdf_is_cmyk_and_renders_like_the_rgb_page(analyzed, tmp_path):
+    import shutil, subprocess
+    from PIL import ImageChops, ImageStat
+    photos, _ = analyzed
+    res = arrange.build_album(photos, {"size_id": "A5"})
+    pb = {p["id"]: p for p in res["photos"]}
+    page = res["pages"][0]
+    rec = render.export_pages([page], pb, str(tmp_path), {"dpi": 60, "format": "pdf", "color_mode": "cmyk", "base_name": "p"})
+    data = Path(rec[0]["file"]).read_bytes()
+    assert b"/ICCBased" in data or b"/DeviceCMYK" in data
+    if shutil.which("pdftoppm"):
+        subprocess.run(["pdftoppm", "-r", "60", "-png", rec[0]["file"], str(tmp_path / "r")], check=True)
+        got = Image.open(next(tmp_path.glob("r*.png"))).convert("RGB")
+        rgb = render.render_page(page, pb, {"dpi": 60, "include_bleed": True}).convert("RGB")
+        got = got.resize(rgb.size)
+        assert max(ImageStat.Stat(ImageChops.difference(got, rgb)).mean) < 25     # not inverted / not garbage
+
+
+def test_png_cannot_be_cmyk(analyzed, tmp_path):
+    photos, _ = analyzed
+    res = arrange.build_album(photos, {"size_id": "A5"})
+    pb = {p["id"]: p for p in res["photos"]}
+    with pytest.raises(ValueError, match="PNG cannot store CMYK"):
+        render.export_pages(res["pages"][:1], pb, str(tmp_path), {"dpi": 40, "format": "png", "color_mode": "cmyk"})
+
+
+def test_basic_cmyk_fallback_without_profile(analyzed, tmp_path):
+    photos, _ = analyzed
+    res = arrange.build_album(photos, {"size_id": "A5"})
+    pb = {p["id"]: p for p in res["photos"]}
+    rec = render.export_pages(res["pages"][:1], pb, str(tmp_path), {"dpi": 40, "format": "tiff", "color_mode": "cmyk", "icc_path": "basic"})
+    assert rec[0]["basic_cmyk"] is True and Image.open(rec[0]["file"]).mode == "CMYK"
+
+
+def test_wrong_profile_space_is_rejected(analyzed, tmp_path):
     from PIL import ImageCms
     photos, _ = analyzed
-    # littlecms can't create CMYK profiles; skip if no CMYK profile is available on the system
-    import glob
-    cands = glob.glob("/usr/share/color/icc/**/*CMYK*.icc", recursive=True) + glob.glob("/usr/share/color/icc/**/*cmyk*.ic*", recursive=True)
-    if not cands:
-        pytest.skip("no CMYK ICC profile available on this machine")
     res = arrange.build_album(photos, {"size_id": "A5"})
     pb = {p["id"]: p for p in res["photos"]}
-    rec = render.export_pages(res["pages"][:1], pb, str(tmp_path), {"dpi": 72, "format": "tiff", "icc": cands[0]})
-    assert Image.open(rec[0]["file"]).mode == "CMYK"
+    icc = tmp_path / "srgb.icc"
+    icc.write_bytes(ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes())
+    with pytest.raises(ValueError, match="not a CMYK profile"):
+        render.export_pages(res["pages"][:1], pb, str(tmp_path / "o"), {"dpi": 40, "format": "tiff", "color_mode": "cmyk", "icc_path": str(icc)})
+
+
+@needs_cmyk
+def test_soft_proof_changes_saturated_colours():
+    from PIL import ImageChops, ImageStat
+    vivid = Image.new("RGB", (40, 40), (0, 255, 0))
+    out = color.soft_proof(vivid, {"color_mode": "cmyk"})
+    assert max(ImageStat.Stat(ImageChops.difference(out, vivid)).mean) > 10      # pure RGB green is out of CMYK gamut
+    assert color.soft_proof(vivid, {"color_mode": "srgb"}) is vivid

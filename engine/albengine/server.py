@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 
-from . import __version__, analysis, arrange, faces, layout, render, safety, sizes
+from . import __version__, analysis, arrange, color, faces, layout, projects, render, safety, sizes
 
 CACHE_DIR = Path(os.environ.get("ALB_CACHE", Path.home() / ".albphoto-cache"))
 TOKEN = os.environ.get("ALB_TOKEN", "")
@@ -214,7 +214,10 @@ def suggest(body: dict):
 @app.post("/api/preview")
 def preview(body: dict):
     page, pb = body["page"], _by_id(body["photos"])
-    img = render.render_page(page, pb, body.get("export", {"include_bleed": False}), preview_px=int(body.get("long_px", 1400)))
+    ex = body.get("export", {"include_bleed": False})
+    img = render.render_page(page, pb, ex, preview_px=int(body.get("long_px", 1400)))
+    if body.get("soft_proof"):
+        img = color.soft_proof(img, ex)
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=88)
     return Response(buf.getvalue(), media_type="image/jpeg")
@@ -230,7 +233,7 @@ def export(body: dict):
         try:
             def prog(n, total):
                 job["done"] = n
-            job["result"] = {"files": render.export_pages(pages, pb, body["out_dir"], opts, prog)}
+            job["result"] = {"files": render.export_pages(pages, pb, body["out_dir"], opts, prog, body.get("numbers"), body.get("total"))}
             job["status"] = "done"
         except Exception as e:
             job["status"] = "error"
@@ -254,7 +257,40 @@ def save_project(body: dict):
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(body["project"], indent=1))
     tmp.replace(path)
+    projects.touch_recent(path)
     return {"ok": True, "path": str(path)}
+
+
+@app.get("/api/color/profiles")
+def color_profiles():
+    return {"profiles": color.discover_profiles(), "default_cmyk": color.default_cmyk_profile()}
+
+
+@app.get("/api/projects")
+def list_projects():
+    return {"dir": str(projects.projects_dir()), "projects": projects.list_projects()}
+
+
+@app.post("/api/projects/new")
+def new_project(body: dict):
+    path, proj = projects.create(body.get("name", ""))
+    return {"path": str(path), "project": proj}
+
+
+@app.post("/api/projects/rename")
+def rename_project(body: dict):
+    return projects.rename(body["path"], body["name"])
+
+
+@app.post("/api/projects/duplicate")
+def duplicate_project(body: dict):
+    return projects.duplicate(body["path"])
+
+
+@app.post("/api/projects/delete")
+def delete_project(body: dict):
+    projects.delete(body["path"])
+    return {"ok": True}
 
 
 @app.post("/api/project/load")
@@ -263,6 +299,7 @@ def load_project(body: dict):
     if not path.exists():
         raise HTTPException(404, "project file not found")
     proj = json.loads(path.read_text())
+    projects.touch_recent(path)
     missing = [p["id"] for p in proj.get("photos", []) if not Path(p["path"]).exists()]
     # regenerate thumbnails that were lost from the cache
     for p in proj.get("photos", []):

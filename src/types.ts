@@ -42,8 +42,12 @@ export interface Project {
 }
 export interface ExportOptions {
   mode: 'dpi' | 'pixels'; dpi: number; long_edge_px: number; format: 'jpeg' | 'png' | 'tiff' | 'pdf'; quality: number;
-  include_bleed: boolean; crop_marks: boolean; icc: string; scope: 'current' | 'all' | 'range'; range: string; out_dir: string;
+  include_bleed: boolean; crop_marks: boolean; scope: 'current' | 'all' | 'range'; range: string; out_dir: string;
+  color_mode: 'srgb' | 'cmyk'; icc_path: string;      // '' = automatic (sRGB / system CMYK profile), 'basic' = uncalibrated CMYK, 'none' = no profile (sRGB)
+  base_name: string; include_size: boolean;           // file names: <base_name>_01, _02 …
 }
+export interface ProjectSummary { path: string; name: string; photos: number; pages: number; mode: string | null; modified: string; cover: string | null; in_library: boolean }
+export interface ColorProfile { path: string; name: string; space: 'CMYK' | 'RGB' }
 declare global {
   interface Window {
     albphoto?: {

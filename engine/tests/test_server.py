@@ -67,6 +67,40 @@ def test_full_flow(client, lib, tmp_path):
     assert loaded["project"]["name"] == "t" and loaded["missing"] == []
 
 
+def test_project_library_and_colour_profiles(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("ALB_PROJECTS", str(tmp_path / "lib"))
+    assert client.get("/api/projects").json()["projects"] == []
+    a = client.post("/api/projects/new", json={"name": "Summer in Lisbon"}).json()
+    b = client.post("/api/projects/new", json={"name": "Summer in Lisbon"}).json()
+    assert a["path"] != b["path"] and a["project"]["name"] == "Summer in Lisbon"
+    lst = client.get("/api/projects").json()["projects"]
+    assert {p["name"] for p in lst} == {"Summer in Lisbon"} and len(lst) == 2 and all(p["in_library"] for p in lst)
+    r = client.post("/api/projects/rename", json={"path": a["path"], "name": "Portugal 2024"}).json()
+    assert r["name"] == "Portugal 2024"
+    d = client.post("/api/projects/duplicate", json={"path": a["path"]}).json()
+    assert d["name"] == "Portugal 2024 copy" and len(client.get("/api/projects").json()["projects"]) == 3
+    client.post("/api/projects/delete", json={"path": d["path"]})
+    assert len(client.get("/api/projects").json()["projects"]) == 2
+    assert (tmp_path / "lib" / ".trash").exists()           # deletion is recoverable
+    # a project saved outside the library shows up via the recents list
+    outside = tmp_path / "elsewhere" / "x.albphoto"
+    client.post("/api/project/save", json={"path": str(outside), "project": {"name": "Elsewhere", "photos": [], "pages": []}})
+    assert "Elsewhere" in {p["name"] for p in client.get("/api/projects").json()["projects"]}
+    prof = client.get("/api/color/profiles").json()
+    assert "profiles" in prof and "default_cmyk" in prof
+
+
+def test_numbered_export_through_api(client, lib, tmp_path):
+    photos = wait(client, client.post("/api/import", json={"paths": [str(lib)]}).json()["job"])["result"]["photos"]
+    alb = client.post("/api/arrange", json={"photos": photos, "settings": {"mode": "prints", "margin_mm": 0, "skip_blurry": False, "skip_duplicates": False}}).json()
+    e = client.post("/api/export", json={"pages": alb["pages"][4:6], "numbers": [5, 6], "total": len(alb["pages"]), "photos": alb["photos"],
+                                         "out_dir": str(tmp_path / "o"), "options": {"dpi": 40, "base_name": "Our Album"}}).json()
+    done = wait(client, e["job"])
+    assert done["status"] == "done"
+    from pathlib import Path
+    assert sorted(p.name for p in (tmp_path / "o").iterdir()) == ["Our_Album_05.jpg", "Our_Album_06.jpg"]
+
+
 def test_token_enforced(monkeypatch, lib):
     monkeypatch.setattr(server, "TOKEN", "s3cret")
     c = TestClient(server.app)

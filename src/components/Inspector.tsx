@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
-import type { Cell, ExportOptions, Issue, Page, PageAnalysis, Photo, SizeDef } from '../types';
+import type { Cell, ColorProfile, ExportOptions, Issue, Page, PageAnalysis, Photo, SizeDef } from '../types';
 import { IN, effectiveDpi, fmtDate, fmtMm, sizeLabel, withZoom, zoomOf } from '../util';
 
 export function Num({ label, value, onCommit, step = 1, min = 0, unit = 'mm' }: { label: string; value: number; onCommit: (v: number) => void; step?: number; min?: number; unit?: string }) {
@@ -178,14 +178,20 @@ export function PhotoTab({ page, cellIdx, photo, onCell, onZoom, onRecrop, onRem
 interface ExportTabProps {
   opts: ExportOptions; setOpts: (o: ExportOptions) => void; pages: Page[]; pageIdx: number; analyses: Record<string, PageAnalysis | undefined>;
   busy: string | null; onExport: () => void; onPickDir: () => void; onPickIcc: () => void; isElectron: boolean; lastFiles: string | null;
-  onReveal: () => void; onGoto: (i: number) => void;
+  onReveal: () => void; onGoto: (i: number) => void; projectName: string; profiles: { profiles: ColorProfile[]; default_cmyk: string | null };
 }
-export function ExportTab({ opts, setOpts, pages, pageIdx, analyses, busy, onExport, onPickDir, onPickIcc, isElectron, lastFiles, onReveal, onGoto }: ExportTabProps) {
+export function ExportTab({ opts, setOpts, pages, pageIdx, analyses, busy, onExport, onPickDir, onPickIcc, isElectron, lastFiles, onReveal, onGoto, projectName, profiles }: ExportTabProps) {
   const set = <K extends keyof ExportOptions>(k: K, v: ExportOptions[K]) => setOpts({ ...opts, [k]: v });
   const [plan, setPlan] = useState<{ page_id: string; dpi: number; w_px: number; h_px: number; w_mm: number; h_mm: number }[]>([]);
   useEffect(() => { api.exportPlan(pages, opts).then(setPlan).catch(() => setPlan([])); }, [pages, opts.dpi, opts.mode, opts.long_edge_px, opts.include_bleed, opts.crop_marks]);
   const planFor = (i: number) => plan.find((p) => p.page_id === pages[i]?.id);
   const cur = planFor(pageIdx);
+  const rgbProfiles = profiles.profiles.filter((p) => p.space === 'RGB' && !/^srgb/i.test(p.name.replace(/\s/g, '')));
+  const cmykProfiles = profiles.profiles.filter((p) => p.space === 'CMYK');
+  const stem = (opts.base_name.trim() || projectName || 'album').replace(/[^\p{L}\p{N}._-]+/gu, '_');
+  const ext = { jpeg: 'jpg', tiff: 'tif', png: 'png', pdf: 'pdf' }[opts.format];
+  const sizeTag = opts.include_size ? '_' + (pages[pageIdx]?.print_label ?? pages[pageIdx]?.size_id ?? 'A4').replace(/[^\w.-]+/g, '_') : '';
+  const w = Math.max(2, String(pages.length).length);
   const crit = pages.reduce((n, p) => n + (analyses[p.id]?.summary.critical ?? 0), 0);
   return (
     <div className="tab">
@@ -208,17 +214,47 @@ export function ExportTab({ opts, setOpts, pages, pageIdx, analyses, busy, onExp
       <div className="grid2">
         <label className="field"><span>Format</span>
           <select value={opts.format} onChange={(e) => set('format', e.target.value as ExportOptions['format'])}>
-            <option value="jpeg">JPEG (labs)</option><option value="tiff">TIFF (lossless)</option><option value="png">PNG</option><option value="pdf">PDF (one file)</option>
+            <option value="jpeg">JPEG (labs)</option><option value="tiff">TIFF (lossless)</option><option value="png" disabled={opts.color_mode === 'cmyk'}>PNG (sRGB only)</option><option value="pdf">PDF (one file)</option>
           </select></label>
         {(opts.format === 'jpeg' || opts.format === 'pdf') && <Num label="Quality" value={opts.quality} onCommit={(v) => set('quality', Math.min(100, v))} unit="%" min={50} />}
       </div>
       <label className="check"><input type="checkbox" checked={opts.include_bleed} onChange={(e) => set('include_bleed', e.target.checked)} /> Include bleed</label>
       <label className="check"><input type="checkbox" checked={opts.crop_marks} onChange={(e) => set('crop_marks', e.target.checked)} /> Crop marks &amp; fold ticks</label>
-      <label className="field wide"><span>Colour profile</span>
-        <select value={opts.icc === 'srgb' || opts.icc === 'none' ? opts.icc : 'custom'} onChange={(e) => e.target.value === 'custom' ? onPickIcc() : set('icc', e.target.value)}>
-          <option value="srgb">sRGB (embedded)</option><option value="none">None</option><option value="custom">Custom ICC / CMYK…</option>
-        </select></label>
-      {opts.icc !== 'srgb' && opts.icc !== 'none' && <div className="hint">{opts.icc}</div>}
+      <h4>File names</h4>
+      <label className="field wide"><span>Name (default: project name)</span>
+        <input value={opts.base_name} placeholder={projectName} onChange={(e) => set('base_name', e.target.value)} /></label>
+      <label className="check"><input type="checkbox" checked={opts.include_size} onChange={(e) => set('include_size', e.target.checked)} /> Add print size to the name</label>
+      <div className="hint strong">{opts.format === 'pdf' ? `${stem}.pdf (one file, pages in order)` : `${stem}_${'1'.padStart(w, '0')}${sizeTag}.${ext}, ${stem}_${'2'.padStart(w, '0')}${sizeTag}.${ext} …`}</div>
+      <div className="hint">Each print keeps its number from the album, even when you export only some pages.</div>
+
+      <h4>Colour</h4>
+      <div className="row">
+        <button className={`seg ${opts.color_mode === 'srgb' ? 'on' : ''}`} onClick={() => setOpts({ ...opts, color_mode: 'srgb', icc_path: '' })}>sRGB</button>
+        <button className={`seg ${opts.color_mode === 'cmyk' ? 'on' : ''}`} onClick={() => setOpts({ ...opts, color_mode: 'cmyk', icc_path: '', format: opts.format === 'png' ? 'tiff' : opts.format })}>CMYK</button>
+      </div>
+      {opts.color_mode === 'srgb' ? (
+        <label className="field wide"><span>RGB profile</span>
+          <select value={opts.icc_path === 'none' || opts.icc_path === '' ? opts.icc_path : opts.icc_path} onChange={(e) => e.target.value === '__browse' ? onPickIcc() : set('icc_path', e.target.value)}>
+            <option value="">sRGB (embedded) – best for most labs</option>
+            <option value="none">No profile embedded</option>
+            {rgbProfiles.map((p) => <option key={p.path} value={p.path}>{p.name}</option>)}
+            {opts.icc_path && !['none', ''].includes(opts.icc_path) && !rgbProfiles.some((p) => p.path === opts.icc_path) && <option value={opts.icc_path}>{opts.icc_path.split(/[\\/]/).pop()}</option>}
+            <option value="__browse">Choose an ICC file…</option>
+          </select></label>
+      ) : (
+        <>
+          <label className="field wide"><span>CMYK profile</span>
+            <select value={opts.icc_path} onChange={(e) => e.target.value === '__browse' ? onPickIcc() : set('icc_path', e.target.value)}>
+              <option value="">{profiles.default_cmyk ? `Automatic – ${cmykProfiles.find((p) => p.path === profiles.default_cmyk)?.name ?? 'system profile'}` : 'Automatic – none found on this computer'}</option>
+              {cmykProfiles.map((p) => <option key={p.path} value={p.path}>{p.name}</option>)}
+              {opts.icc_path && opts.icc_path !== 'basic' && !cmykProfiles.some((p) => p.path === opts.icc_path) && <option value={opts.icc_path}>{opts.icc_path.split(/[\\/]/).pop()}</option>}
+              <option value="basic">Basic conversion (no ICC profile)</option>
+              <option value="__browse">Choose your lab's ICC file…</option>
+            </select></label>
+          {(opts.icc_path === 'basic' || (!opts.icc_path && !profiles.default_cmyk)) && <div className="hint warn">No CMYK profile: colours are converted with a basic formula and will not match a proof. Ask your print lab for their ICC profile and choose it above.</div>}
+          {opts.icc_path === '' && profiles.default_cmyk && <div className="hint">Best accuracy: use the profile your print lab recommends. Use Preview to see a CMYK soft-proof.</div>}
+        </>
+      )}
 
       <h4>Pages</h4>
       <div className="row wrap">

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image, ImageCms, ImageDraw, ImageFont, ImageOps
 
-from . import metadata  # noqa: F401  (registers HEIF opener)
+from . import color, metadata  # noqa: F401  (metadata registers the HEIF opener)
 from .sizes import IN, mm_to_px
 
 MARK_SLUG_MM = 8.0
@@ -20,10 +20,6 @@ def _hex(c: str) -> tuple[int, int, int]:
     if len(c) == 3:
         c = "".join(ch * 2 for ch in c)
     return int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
-
-
-def srgb_profile_bytes() -> bytes:
-    return ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
 
 
 def resolve_output(page: dict, opts: dict) -> dict:
@@ -130,48 +126,53 @@ def render_page(page: dict, photos_by_id: dict[str, dict], opts: dict | None = N
     return canvas
 
 
-def _convert_icc(img: Image.Image, icc_path: str | None) -> tuple[Image.Image, bytes | None]:
-    if not icc_path or str(icc_path).lower() == "srgb":
-        return img, srgb_profile_bytes()
-    if str(icc_path).lower() == "none":
-        return img, None
-    src = ImageCms.createProfile("sRGB")
-    dst = ImageCms.getOpenProfile(icc_path)
-    space = dst.profile.xcolor_space.strip().upper()
-    mode = "CMYK" if space == "CMYK" else "RGB"
-    out = ImageCms.profileToProfile(img, src, dst, renderingIntent=ImageCms.Intent.RELATIVE_COLORIMETRIC,
-                                    outputMode=mode, flags=ImageCms.Flags.BLACKPOINTCOMPENSATION)
-    return out, open(icc_path, "rb").read()
-
-
 def _safe(name: str) -> str:
     return re.sub(r"[^\w.\-]+", "_", name).strip("_") or "page"
 
 
-def export_pages(pages: list[dict], photos_by_id: dict[str, dict], out_dir: str, opts: dict, progress=None) -> list[dict]:
-    """Writes files into out_dir; returns one record per output file/page."""
+def export_names(n_pages_total: int, numbers: list[int], opts: dict, pages: list[dict]) -> list[str]:
+    """File stems like ``Summer trip_01``. Numbers are the print's position in the whole album, zero-padded."""
+    width = max(2, len(str(n_pages_total)))
+    base = _safe(opts.get("base_name") or "album")
+    stems = []
+    for n, page in zip(numbers, pages):
+        stem = f"{base}_{n:0{width}d}"
+        if opts.get("include_size"):
+            stem += "_" + _safe(page.get("print_label") or page.get("size_id") or "page")
+        stems.append(stem)
+    return stems
+
+
+def export_pages(pages: list[dict], photos_by_id: dict[str, dict], out_dir: str, opts: dict, progress=None,
+                 numbers: list[int] | None = None, total: int | None = None) -> list[dict]:
+    """Writes files into out_dir; returns one record per page. ``numbers`` are the pages' positions in the album."""
     fmt = opts.get("format", "jpeg").lower()
     quality = int(opts.get("quality", 95))
+    if color.resolve(opts)["mode"] == "cmyk" and fmt == "png":
+        raise ValueError("PNG cannot store CMYK. Choose TIFF, JPEG or PDF for CMYK export.")
+    numbers = numbers or list(range(1, len(pages) + 1))
+    total = total or max(numbers)
+    stems = export_names(total, numbers, opts, pages)
     out_dir_p = Path(out_dir)
     out_dir_p.mkdir(parents=True, exist_ok=True)
     results = []
     pdf_tmp: list[str] = []
     tmpdir = tempfile.mkdtemp(prefix="albpdf_") if fmt == "pdf" else None
-    for n, page in enumerate(pages, start=1):
+    for k, (page, num, stem) in enumerate(zip(pages, numbers, stems), start=1):
         o = resolve_output(page, opts)
         img = render_page(page, photos_by_id, opts)
-        popt = opts
-        img, icc = _convert_icc(img, page.get("overrides", {}).get("icc") or opts.get("icc"))
-        label = _safe(page.get("print_label") or page.get("size_id") or "page")
-        stem = opts.get("name_pattern", "{n:03d}_{size}").format(n=n, size=label, title=_safe(page.get("title", "")))
+        img, icc, cinfo = color.convert(img, {**opts, **({"icc_path": page["overrides"]["icc"]} if page.get("overrides", {}).get("icc") else {})})
         dpi = (round(o["dpi"]), round(o["dpi"]))
+        overwritten = False
         if fmt == "pdf":
-            path = os.path.join(tmpdir, f"{n:04d}.jpg")
-            img.save(path, "JPEG", quality=quality, dpi=dpi, icc_profile=icc, subsampling=0)
+            path = os.path.join(tmpdir, f"{k:04d}.jpg")
+            kw = {"icc_profile": icc} if icc else {}
+            img.save(path, "JPEG", quality=quality, dpi=dpi, subsampling=0, **kw)
             pdf_tmp.append(path)
         else:
             ext = {"jpeg": "jpg", "jpg": "jpg", "png": "png", "tiff": "tif", "tif": "tif"}[fmt]
             path = str(out_dir_p / f"{stem}.{ext}")
+            overwritten = os.path.exists(path)
             kw = {"dpi": dpi}
             if icc:
                 kw["icc_profile"] = icc
@@ -181,18 +182,25 @@ def export_pages(pages: list[dict], photos_by_id: dict[str, dict], out_dir: str,
                 img.save(path, "PNG", **kw)
             else:
                 img.save(path, "TIFF", compression="tiff_lzw", **kw)
-        results.append({"page_id": page["id"], "index": n, "file": None if fmt == "pdf" else path, "w_px": img.width,
-                        "h_px": img.height, "dpi": o["dpi"], "w_mm": o["w_mm"], "h_mm": o["h_mm"]})
+        results.append({"page_id": page["id"], "number": num, "file": None if fmt == "pdf" else path, "w_px": img.width,
+                        "h_px": img.height, "dpi": o["dpi"], "w_mm": o["w_mm"], "h_mm": o["h_mm"],
+                        "color_mode": cinfo["color_mode"], "profile": cinfo["profile"], "basic_cmyk": cinfo["basic"],
+                        "overwritten": overwritten})
         if progress:
-            progress(n, len(pages))
+            progress(k, len(pages))
     if fmt == "pdf":
         import img2pdf
 
-        pdf_path = str(out_dir_p / f"{opts.get('pdf_name', 'album')}.pdf")
+        width = max(2, len(str(total)))
+        base = _safe(opts.get("base_name") or "album")
+        whole = numbers == list(range(1, total + 1))
+        pdf_name = f"{base}.pdf" if whole else f"{base}_{numbers[0]:0{width}d}-{numbers[-1]:0{width}d}.pdf"
+        pdf_path = str(out_dir_p / pdf_name)
+        existed = os.path.exists(pdf_path)
         with open(pdf_path, "wb") as fh:
             fh.write(img2pdf.convert(pdf_tmp))
         for r in results:
-            r["file"] = pdf_path
+            r["file"], r["overwritten"] = pdf_path, existed
         for f in pdf_tmp:
             os.remove(f)
         os.rmdir(tmpdir)
