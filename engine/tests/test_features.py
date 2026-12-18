@@ -128,8 +128,8 @@ def test_profile_save_load_logo_and_clamp(tmp_path):
                       "logo": _png_data_url(2000, 800), "onboarded": True})
     assert p["name"] == "Eva Lens" and p["language"] == "de" and len(p["phone"]) == profile.MAX_LEN and p["onboarded"]
     assert p["logo"].startswith("data:image/png;base64,")
-    saved = Image.open(profile.logo_path())
-    assert max(saved.size) <= profile.LOGO_MAX_PX
+    with Image.open(profile.logo_path()) as saved:
+        assert max(saved.size) <= profile.LOGO_MAX_PX
     assert profile.load()["email"] == "eva@example.com"                      # persisted to disk
     assert profile.save({"language": "xx"})["language"] == "de"             # unknown language ignored
     assert profile.save({"remove_logo": True})["logo"] is None and profile.logo_path() is None
@@ -161,7 +161,7 @@ def test_size_groups_and_ranges():
 
 
 def _pdf_text(path):
-    return subprocess.run(["pdftotext", "-layout", str(path), "-"], capture_output=True, text=True).stdout
+    return subprocess.run(["pdftotext", "-layout", str(path), "-"], capture_output=True, encoding="utf-8", errors="replace").stdout
 
 
 def _count_pages(path):

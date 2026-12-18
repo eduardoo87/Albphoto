@@ -59,7 +59,8 @@ def logo_data_url(max_px: int = 160) -> str | None:
     if not p:
         return None
     try:
-        im = Image.open(p).convert("RGBA")
+        with Image.open(p) as src:          # close the file promptly: Windows cannot delete a file that is still open
+            im = src.convert("RGBA")
         im.thumbnail((max_px, max_px), Image.LANCZOS)
         buf = io.BytesIO()
         im.save(buf, "PNG", optimize=True)
