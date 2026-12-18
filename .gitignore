@@ -1,0 +1,14 @@
+.venv/
+node_modules/
+dist/
+dist-electron/
+release/
+__pycache__/
+*.pyc
+.pytest_cache/
+.albphoto-cache/
+*.albphoto.bak
+engine-dist/
+engine-dist-tmp/
+build/
+engine/tests/face_sample.jpg

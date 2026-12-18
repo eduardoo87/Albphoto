@@ -1,0 +1,13 @@
+numpy>=1.26
+pillow>=10.1
+pillow-heif>=0.16
+opencv-python-headless>=4.9
+fastapi>=0.110
+uvicorn>=0.29
+# Optional but recommended: better face detection + closed-eye / smile scoring.
+# The engine falls back to a bundled OpenCV Haar cascade when mediapipe is missing.
+mediapipe>=0.10
+# dev
+pytest>=8
+httpx>=0.27
+img2pdf>=0.5

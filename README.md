@@ -1,1 +1,98 @@
 # Albphoto
+
+A desktop app (macOS + Windows) that turns a pile of photos into print-ready albums.
+**Electron + React** for the interface, a **local Python engine** for everything smart.
+Nothing is uploaded: face detection, quality scoring and layout all run on your computer.
+
+```
+Electron (UI, dialogs)  ──HTTP 127.0.0.1 + token──▶  Python engine (FastAPI)
+React canvas / inspector                              EXIF · faces · quality · timeline · layout · fold safety · export
+```
+
+## What it does
+
+| Area | Details |
+|---|---|
+| **Import** | Files or whole folders (JPEG, PNG, TIFF, WebP, HEIC/HEIF, BMP). EXIF orientation is applied. Re-importing skips photos already in the project. |
+| **Timeline** | Sorts by capture time (EXIF `DateTimeOriginal` + sub-seconds → filename like `IMG_20240615_150000` → file date). Photos are grouped into **events** where the gap is unusually large for *your* library (adaptive: `max(150 min, 6 × median shooting gap)`), at a long gap over midnight, or at a GPS jump (>25 km). Per-camera clock offsets fix unsynchronised cameras. |
+| **Smart clean-up** | Near-duplicate / burst grouping (perceptual hash + time window) keeping the best shot; blur detection; closed eyes and smile scoring (MediaPipe); under/over-exposure; low-resolution warnings. |
+| **Print sizes** | Catalogue of inch prints (3.5×5 … 20×24), metric prints (9×13 … 40×60 cm), paper (A6–A2, Letter, Legal, Tabloid), and photobook pages. *Single prints* mode picks the best size per photo (least cropping, enough dpi). |
+| **Auto layout** | Collage pages, photobook **spreads**, or single prints. Layouts are searched exhaustively (≤5 photos) or by sampling, scored on cropping, faces, size balance (best shot gets to be the hero), tiny cells, resolution and folds. Reading order follows the timeline. |
+| **Face-safe folds & cuts** | Faces are detected per photo. Every page knows its **fold / gutter / cut lines** and **trim edge**. A face that a fold, cut line or trim cuts through is **critical**; a face within the safety band (default 8 mm of a fold, 3 mm of an edge) is a **warning**. The layout search avoids these, **Auto-fix** re-pans crops and swaps photos, and the UI shows overlays, per-page dots in the page strip, a project-wide count and a print-safety report in the Export tab. |
+| **Per-print customisation** | Every page has its own size/orientation, margins (each side), gap, bleed, full-bleed, background, border, corner radius, caption, fold positions, min dpi and dpi override. Every photo can be panned, zoomed, set to fill/fit, have its own border/radius, or be crop-locked. Drag a photo handle to swap, drop library photos on a cell. Undo/redo. |
+| **Export** | By **dpi** (150/200/300/400/600/custom) or by **exact pixels** (long edge). JPEG, TIFF (LZW), PNG, or one multi-page PDF at true physical size. Optional bleed, crop marks and fold ticks, sRGB profile embedded, or your own ICC profile (including CMYK lab profiles). Shows the exact pixel size per page before you export. |
+| **Projects** | `.albphoto` JSON (photo analysis is stored, so re-opening is instant). |
+
+## Run it (development)
+
+Prereqs: Node 20+, Python 3.10+.
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r engine/requirements.txt
+npm install
+npm run dev            # starts Vite + Electron; Electron spawns the Python engine itself
+```
+
+Other useful commands:
+
+```bash
+npm run test:engine    # Python tests (engine + HTTP API)
+npm run typecheck      # TypeScript
+npm run engine         # run the engine alone on :8765
+npm run dev:web        # UI in a normal browser at http://localhost:5173 (needs `npm run engine`;
+                       # import/save/open then ask for typed paths instead of native dialogs)
+```
+
+On Linux you may need `libegl1` for MediaPipe (`apt install libegl1`). If MediaPipe cannot load, the engine
+automatically falls back to a bundled OpenCV Haar cascade (faces only – no blink/smile scoring).
+
+## Build installers
+
+```bash
+npm run dist           # builds the UI, bundles the engine with PyInstaller, runs electron-builder
+```
+
+PyInstaller and electron-builder don't cross-compile: run it on a Mac for `.dmg` and on Windows for the NSIS
+installer. `.github/workflows/build.yml` does both on CI. **The installer pipeline is untested** – see *Status*. (A Linux PyInstaller build of the engine was tried: it starts, finds its bundled models and detects faces. It is ~700 MB unpacked because `--collect-all mediapipe` and OpenCV are bundled whole; trimming that is a known to-do.)
+
+## Layout of the repo
+
+```
+electron/            main process (spawns engine, native dialogs) + preload bridge
+src/                 React UI (App, PageView canvas, Library, Inspector, ArrangeDialog)
+engine/albengine/    sizes · metadata · faces · analysis · timeline · layout · safety · arrange · render · server
+engine/tests/        pytest suite
+scripts/             engine bundling
+```
+
+## How the "face on the fold" logic works
+
+1. `faces.py` returns normalised face boxes per photo (landmarks → box, padded for hair/chin).
+2. `layout.py` enumerates guillotine layouts in reading order. For each candidate it maps every face into **page
+   millimetres** through the cell's crop and adds a cost when that box touches a fold/cut/trim line
+   (`safety.box_conflict`). The best candidates are polished with an exact crop-slide search per cell.
+3. For spreads the engine also tries *fold-aligned* layouts (each page laid out separately) and, for a single photo
+   with a face on the gutter, confines it to one page.
+4. `safety.analyze_page` re-checks the final result and produces the issues the UI shows; `autofix_page`
+   re-pans and swaps photos to clear what is left.
+
+## Third-party models
+
+`face_landmarker.task` (Google MediaPipe, Apache-2.0) and `haarcascade_frontalface_default.xml` (OpenCV, BSD-style
+Intel licence) are bundled in `engine/albengine/models/`. The real-face tests use `engine/tests/face_sample.jpg`,
+which is **not committed** (image licensing) – drop any portrait there to enable them; otherwise they are skipped.
+
+## Status / honest limits
+
+* Verified here: all engine logic (24 pytest tests incl. real-face detection, EXIF/orientation/filename fallbacks,
+  duplicate grouping, timeline events, fold/trim/low-res detection, layout, exact export pixel sizes, PDF/TIFF/JPEG
+  with ICC), the HTTP API, the React UI driven end-to-end in Chromium, and the Electron shell starting the engine
+  under Linux/xvfb.
+* **Not verified**: running on macOS or Windows, the PyInstaller/electron-builder installers (code signing and
+  notarisation are not set up), HEIC files (decoder is wired in but not exercised), and CMYK ICC conversion
+  (code path exists; no CMYK profile was available to test).
+* Faces are detected with MediaPipe, which is much better than Haar but still misses tiny or heavily rotated faces.
+  Faces smaller than ~0.15 % of the image area are ignored for fold decisions.
+* Not built yet: RAW files, text/decorative embellishments beyond a caption, rotating individual photos, gang-printing
+  several prints on one paper sheet with cut guides, place names from GPS, and batch upload to print labs.

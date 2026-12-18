@@ -1,0 +1,43 @@
+{
+  "name": "albphoto",
+  "productName": "Albphoto",
+  "version": "0.1.0",
+  "description": "Smart photo album and print builder (Electron UI + local Python ML engine)",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "engine": "cd engine && ../.venv/bin/python -m albengine --port 8765",
+    "dev:web": "vite",
+    "dev": "concurrently -k \"vite\" \"wait-on tcp:5173 && cross-env ALB_DEV_URL=http://localhost:5173 electron .\"",
+    "build:web": "vite build",
+    "build:engine": "node scripts/build-engine.cjs",
+    "start": "npm run build:web && electron .",
+    "dist": "npm run build:web && npm run build:engine && electron-builder",
+    "typecheck": "tsc --noEmit",
+    "test:engine": "cd engine && ../.venv/bin/python -m pytest -q tests"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-react": "^4.3.1",
+    "concurrently": "^8.2.2",
+    "cross-env": "^7.0.3",
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.5.4",
+    "vite": "^5.4.2",
+    "wait-on": "^8.0.0"
+  },
+  "build": {
+    "appId": "com.albphoto.app",
+    "productName": "Albphoto",
+    "files": ["electron/**", "dist/**", "package.json"],
+    "extraResources": [{ "from": "engine-dist", "to": "engine" }],
+    "mac": { "category": "public.app-category.photography", "target": ["dmg"] },
+    "win": { "target": ["nsis"] },
+    "directories": { "output": "release" }
+  }
+}

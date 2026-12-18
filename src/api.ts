@@ -1,0 +1,55 @@
+import type { ExportOptions, Issue, Page, PageOutput, Photo, Project, Settings, SizeDef, EventT } from './types';
+
+let base = 'http://127.0.0.1:8765';
+let token = '';
+
+export async function initApi() {
+  if (window.albphoto) {
+    const i = await window.albphoto.engineInfo();
+    base = i.url; token = i.token;
+  } else {
+    const q = new URLSearchParams(location.search);
+    base = q.get('engine') || base; token = q.get('token') || '';
+  }
+}
+export const thumbUrl = (id: string) => `${base}/thumb/${id}.jpg?t=${token}`;
+
+async function req<T>(path: string, body?: unknown): Promise<T> {
+  const r = await fetch(base + path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'content-type': 'application/json', 'x-alb-token': token },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error(`${path}: ${r.status} ${await r.text()}`);
+  return r.json() as Promise<T>;
+}
+
+export interface Job<R = any> { id: string; status: 'running' | 'done' | 'error'; done: number; total: number; errors: { file?: string; error: string }[]; result: R }
+export type PageResult = { page: Page; issues: Issue[]; summary: { critical: number; warning: number; info: number } };
+
+const subset = (page: Page, photos: Map<string, Photo>) => page.cells.map((c) => photos.get(c.photo_id)).filter(Boolean) as Photo[];
+
+export const api = {
+  health: () => req<{ ok: boolean; version: string; face_backend: string }>('/api/health'),
+  sizes: () => req<SizeDef[]>('/api/sizes'),
+  importPhotos: (paths: string[], skip_ids: string[]) => req<{ job: string; total: number; skipped: number }>('/api/import', { paths, skip_ids, recursive: true }),
+  job: <R,>(id: string) => req<Job<R>>(`/api/jobs/${id}`),
+  arrange: (photos: Photo[], settings: Partial<Settings>) => req<{ settings: Settings; photos: Photo[]; events: EventT[]; pages: Page[]; excluded: { id: string; reason: string }[] }>('/api/arrange', { photos, settings }),
+  analyze: (page: Page, photos: Map<string, Photo>, exportOpts?: unknown) => req<{ issues: Issue[]; summary: any; output: PageOutput; lines: any[] }>('/api/page/analyze', { page, photos: subset(page, photos), export: exportOpts }),
+  autofix: (page: Page, photos: Map<string, Photo>) => req<PageResult & { fix: { before: number; after: number; actions: string[] } }>('/api/page/autofix', { page, photos: subset(page, photos) }),
+  relayout: (page: Page, photos: Map<string, Photo>, photo_ids?: string[]) => req<PageResult>('/api/page/relayout', { page, photos: photo_ids ? (photo_ids.map((i) => photos.get(i)).filter(Boolean) as Photo[]) : subset(page, photos), photo_ids }),
+  resize: (page: Page, photos: Map<string, Photo>, size_id: string, orientation?: string) => req<PageResult>('/api/page/resize', { page, photos: subset(page, photos), size_id, orientation }),
+  recrop: (page: Page, photos: Map<string, Photo>, cells?: number[]) => req<PageResult>('/api/page/recrop', { page, photos: subset(page, photos), cells }),
+  newPage: (photo_ids: string[], photos: Map<string, Photo>, settings: Partial<Settings>, size_id?: string) =>
+    req<PageResult>('/api/page/new', { photo_ids, photos: photo_ids.map((i) => photos.get(i)).filter(Boolean), settings, size_id }),
+  suggest: (photo: Photo) => req<{ size_id: string; label: string; crop_loss: number; effective_dpi: number; dpi_ok: boolean; orientation: string }[]>('/api/photo/suggest-sizes', { photo }),
+  exportPlan: (pages: Page[], options: Partial<ExportOptions>) => req<(PageOutput & { page_id: string })[]>('/api/export/plan', { pages, options }),
+  exportPages: (pages: Page[], photos: Photo[], out_dir: string, options: Partial<ExportOptions>) => req<{ job: string; total: number }>('/api/export', { pages, photos, out_dir, options }),
+  saveProject: (path: string, project: Project) => req<{ ok: boolean }>('/api/project/save', { path, project }),
+  loadProject: (path: string) => req<{ project: Project; missing: string[] }>('/api/project/load', { path }),
+  async preview(page: Page, photos: Map<string, Photo>, long_px = 1600): Promise<string> {
+    const r = await fetch(base + '/api/preview', { method: 'POST', headers: { 'content-type': 'application/json', 'x-alb-token': token }, body: JSON.stringify({ page, photos: subset(page, photos), long_px }) });
+    if (!r.ok) throw new Error(await r.text());
+    return URL.createObjectURL(await r.blob());
+  },
+};

@@ -1,0 +1,294 @@
+"""Local HTTP API the Electron UI talks to (127.0.0.1 only, optional token)."""
+from __future__ import annotations
+
+import io
+import json
+import os
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response
+
+from . import __version__, analysis, arrange, faces, layout, render, safety, sizes
+
+CACHE_DIR = Path(os.environ.get("ALB_CACHE", Path.home() / ".albphoto-cache"))
+TOKEN = os.environ.get("ALB_TOKEN", "")
+
+app = FastAPI(title="albphoto-engine", version=__version__)
+# Only our own UI (Vite dev server, Electron's file:// origin = "null") may call the engine from a browser context.
+app.add_middleware(CORSMiddleware, allow_origin_regex=r"^(null|https?://(localhost|127\.0\.0\.1)(:\d+)?)$",
+                   allow_methods=["*"], allow_headers=["*"])
+
+
+@app.middleware("http")
+async def auth(request: Request, call_next):
+    if TOKEN and request.method != "OPTIONS" and request.url.path != "/api/health":
+        if request.headers.get("x-alb-token") != TOKEN and request.query_params.get("t") != TOKEN:
+            return Response("forbidden", status_code=403)
+    return await call_next(request)
+
+
+JOBS: dict[str, dict] = {}
+POOL = ThreadPoolExecutor(max_workers=max(2, min(6, (os.cpu_count() or 4) - 1)))
+
+
+def _job(kind: str, total: int) -> dict:
+    j = {"id": uuid.uuid4().hex[:10], "kind": kind, "status": "running", "done": 0, "total": total,
+         "errors": [], "result": None, "started": time.time()}
+    JOBS[j["id"]] = j
+    return j
+
+
+@app.get("/api/health")
+def health():
+    try:
+        backend = faces.get_backend().name
+    except Exception as e:  # pragma: no cover
+        backend = f"unavailable: {e}"
+    return {"ok": True, "version": __version__, "face_backend": backend}
+
+
+@app.get("/api/sizes")
+def get_sizes():
+    return sizes.SIZES
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: str):
+    j = JOBS.get(job_id)
+    if not j:
+        raise HTTPException(404, "no such job")
+    return j
+
+
+@app.post("/api/import")
+def import_photos(body: dict):
+    """body: {paths: [...files or folders], recursive: true, skip_ids: [...already imported ids]}"""
+    files = analysis.discover(body.get("paths", []), body.get("recursive", True))
+    skip = set(body.get("skip_ids", []))
+    todo = []
+    for f in files:
+        try:
+            if analysis.photo_id(f) not in skip:
+                todo.append(f)
+        except OSError:
+            pass
+    job = _job("import", len(todo))
+    job["result"] = {"photos": []}
+    lock = threading.Lock()
+
+    def work(f: Path):
+        try:
+            info = analysis.analyze_photo(f, CACHE_DIR)
+            with lock:
+                job["result"]["photos"].append(info)
+        except Exception as e:
+            with lock:
+                job["errors"].append({"file": str(f), "error": f"{type(e).__name__}: {e}"})
+        finally:
+            with lock:
+                job["done"] += 1
+                if job["done"] >= job["total"]:
+                    job["status"] = "done"
+
+    if not todo:
+        job["status"] = "done"
+    for f in todo:
+        POOL.submit(work, f)
+    return {"job": job["id"], "total": len(todo), "skipped": len(files) - len(todo)}
+
+
+@app.get("/thumb/{pid}.jpg")
+def thumb(pid: str):
+    p = CACHE_DIR / "thumbs" / f"{pid}.jpg"
+    if not p.exists() or not pid.isalnum():
+        raise HTTPException(404)
+    return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+
+
+@app.post("/api/arrange")
+def arrange_album(body: dict):
+    return arrange.build_album(body["photos"], body.get("settings"))
+
+
+def _by_id(photos: list[dict]) -> dict:
+    return {p["id"]: p for p in photos}
+
+
+@app.post("/api/page/analyze")
+def analyze_page(body: dict):
+    page, pb = body["page"], _by_id(body["photos"])
+    issues = safety.analyze_page(page, pb, min_dpi=page.get("min_dpi", 150.0))
+    out = render.resolve_output(page, body.get("export", {"dpi": 300, "include_bleed": True}))
+    return {"issues": issues, "summary": safety.summarize(issues), "output": out, "lines": safety.page_lines(page)}
+
+
+@app.post("/api/page/autofix")
+def autofix(body: dict):
+    page, pb = body["page"], _by_id(body["photos"])
+    res = layout.autofix_page(page, pb)
+    issues = safety.analyze_page(page, pb, min_dpi=page.get("min_dpi", 150.0))
+    return {"page": page, "fix": res, "issues": issues, "summary": safety.summarize(issues)}
+
+
+@app.post("/api/page/relayout")
+def relayout(body: dict):
+    """Recompute the cells of one page (e.g. after the user changed size/margins/gutter), optionally with a new photo order."""
+    page, pb = body["page"], _by_id(body["photos"])
+    ids = body.get("photo_ids") or [c["photo_id"] for c in page["cells"]]
+    chunk = [pb[i] for i in ids if i in pb]
+    layout.layout_page(page, chunk, arrange.hero_weights(chunk))
+    issues = safety.analyze_page(page, pb, min_dpi=page.get("min_dpi", 150.0))
+    return {"page": page, "issues": issues, "summary": safety.summarize(issues)}
+
+
+@app.post("/api/page/resize")
+def resize_page(body: dict):
+    """Change a page's print size / orientation and re-run the layout for the same photos."""
+    page, pb = body["page"], _by_id(body["photos"])
+    size = sizes.get_size(body["size_id"])
+    w, h = sizes.oriented(size["w_mm"], size["h_mm"], body.get("orientation", "landscape" if page["width_mm"] >= page["height_mm"] else "portrait"))
+    kind = page.get("kind", "page")
+    page["size_id"] = size["id"]
+    page["print_label"] = size["label"]
+    page["width_mm"] = w * 2 if kind == "spread" else w
+    page["height_mm"] = h
+    if kind == "spread":
+        for f in page["folds"]:
+            if f["orient"] == "v":
+                f["pos_mm"] = w
+    ids = [c["photo_id"] for c in page["cells"]]
+    chunk = [pb[i] for i in ids if i in pb]
+    layout.layout_page(page, chunk, arrange.hero_weights(chunk))
+    issues = safety.analyze_page(page, pb, min_dpi=page.get("min_dpi", 150.0))
+    return {"page": page, "issues": issues, "summary": safety.summarize(issues)}
+
+
+@app.post("/api/page/recrop")
+def recrop(body: dict):
+    """Reset the crop of the given cells (or all) to the largest window and re-centre it on faces / away from folds."""
+    page, pb = body["page"], _by_id(body["photos"])
+    which = body.get("cells")
+    for i, c in enumerate(page["cells"]):
+        if which is not None and i not in which:
+            continue
+        p = pb.get(c["photo_id"])
+        if not p:
+            continue
+        cw, ch = layout.crop_size(p["w"] / p["h"], c["w"] / c["h"])
+        c["crop"] = {"x": (1 - cw) / 2, "y": (1 - ch) / 2, "w": cw, "h": ch}
+        if c.get("fit") != "contain":
+            item = layout.make_items([p])[0]
+            crop, _ = layout.best_crop(item, (c["x"], c["y"], c["w"], c["h"]), safety.page_lines(page))
+            c["crop"] = {"x": crop[0], "y": crop[1], "w": crop[2], "h": crop[3]}
+    issues = safety.analyze_page(page, pb, min_dpi=page.get("min_dpi", 150.0))
+    return {"page": page, "issues": issues, "summary": safety.summarize(issues)}
+
+
+@app.post("/api/page/new")
+def new_page(body: dict):
+    """Create a page from the album settings and lay the given photos out on it."""
+    s = {**arrange.DEFAULT_SETTINGS, **body.get("settings", {})}
+    pb = _by_id(body["photos"])
+    chunk = [pb[i] for i in body["photo_ids"] if i in pb]
+    size = sizes.get_size(body.get("size_id") or s["size_id"])
+    kind = "spread" if s["mode"] == "spread" else "page"
+    w, h = arrange.pick_orientation(s, chunk, size) if chunk else (size["w_mm"], size["h_mm"])
+    page = arrange.make_page({**s, "size_id": size["id"]}, w, h, kind=kind, title=body.get("title", "New page"))
+    layout.layout_page(page, chunk, arrange.hero_weights(chunk))
+    issues = safety.analyze_page(page, pb, min_dpi=page.get("min_dpi", 150.0))
+    return {"page": page, "issues": issues, "summary": safety.summarize(issues)}
+
+
+@app.post("/api/photo/suggest-sizes")
+def suggest(body: dict):
+    p = body["photo"]
+    return sizes.suggest_sizes(p["w"], p["h"], body.get("candidates"), body.get("min_dpi", 200.0))
+
+
+@app.post("/api/preview")
+def preview(body: dict):
+    page, pb = body["page"], _by_id(body["photos"])
+    img = render.render_page(page, pb, body.get("export", {"include_bleed": False}), preview_px=int(body.get("long_px", 1400)))
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=88)
+    return Response(buf.getvalue(), media_type="image/jpeg")
+
+
+@app.post("/api/export")
+def export(body: dict):
+    pages, pb = body["pages"], _by_id(body["photos"])
+    opts = body.get("options", {})
+    job = _job("export", len(pages))
+
+    def run():
+        try:
+            def prog(n, total):
+                job["done"] = n
+            job["result"] = {"files": render.export_pages(pages, pb, body["out_dir"], opts, prog)}
+            job["status"] = "done"
+        except Exception as e:
+            job["status"] = "error"
+            job["errors"].append({"error": f"{type(e).__name__}: {e}"})
+
+    POOL.submit(run)
+    return {"job": job["id"], "total": len(pages)}
+
+
+@app.post("/api/export/plan")
+def export_plan(body: dict):
+    """Pixel sizes / dpi per page for the chosen options, without rendering."""
+    opts = body.get("options", {})
+    return [{"page_id": p["id"], **render.resolve_output(p, opts)} for p in body["pages"]]
+
+
+@app.post("/api/project/save")
+def save_project(body: dict):
+    path = Path(body["path"]).expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(body["project"], indent=1))
+    tmp.replace(path)
+    return {"ok": True, "path": str(path)}
+
+
+@app.post("/api/project/load")
+def load_project(body: dict):
+    path = Path(body["path"]).expanduser()
+    if not path.exists():
+        raise HTTPException(404, "project file not found")
+    proj = json.loads(path.read_text())
+    missing = [p["id"] for p in proj.get("photos", []) if not Path(p["path"]).exists()]
+    # regenerate thumbnails that were lost from the cache
+    for p in proj.get("photos", []):
+        if p["id"] not in missing and not (CACHE_DIR / "thumbs" / f"{p['id']}.jpg").exists():
+            try:
+                analysis.analyze_photo(p["path"], CACHE_DIR, detect_faces=False)
+            except Exception:
+                missing.append(p["id"])
+    return {"project": proj, "missing": missing}
+
+
+def main() -> None:
+    import argparse
+
+    import uvicorn
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--cache", default=None)
+    args = ap.parse_args()
+    if args.cache:
+        global CACHE_DIR
+        CACHE_DIR = Path(args.cache)
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()
