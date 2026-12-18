@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import os
 import re
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -130,6 +131,10 @@ def _safe(name: str) -> str:
     return re.sub(r"[^\w.\-]+", "_", name).strip("_") or "page"
 
 
+class Cancelled(Exception):
+    """Raised when the user cancels a running export."""
+
+
 def export_names(n_pages_total: int, numbers: list[int], opts: dict, pages: list[dict]) -> list[str]:
     """File stems like ``Summer trip_01``. Numbers are the print's position in the whole album, zero-padded."""
     width = max(2, len(str(n_pages_total)))
@@ -144,7 +149,7 @@ def export_names(n_pages_total: int, numbers: list[int], opts: dict, pages: list
 
 
 def export_pages(pages: list[dict], photos_by_id: dict[str, dict], out_dir: str, opts: dict, progress=None,
-                 numbers: list[int] | None = None, total: int | None = None) -> list[dict]:
+                 numbers: list[int] | None = None, total: int | None = None, cancel=None) -> list[dict]:
     """Writes files into out_dir; returns one record per page. ``numbers`` are the pages' positions in the album."""
     fmt = opts.get("format", "jpeg").lower()
     quality = int(opts.get("quality", 95))
@@ -159,6 +164,10 @@ def export_pages(pages: list[dict], photos_by_id: dict[str, dict], out_dir: str,
     pdf_tmp: list[str] = []
     tmpdir = tempfile.mkdtemp(prefix="albpdf_") if fmt == "pdf" else None
     for k, (page, num, stem) in enumerate(zip(pages, numbers, stems), start=1):
+        if cancel and cancel():
+            if tmpdir:
+                shutil.rmtree(tmpdir, ignore_errors=True)
+            raise Cancelled(f"cancelled after {k - 1} of {len(pages)} prints")
         o = resolve_output(page, opts)
         img = render_page(page, photos_by_id, opts)
         img, icc, cinfo = color.convert(img, {**opts, **({"icc_path": page["overrides"]["icc"]} if page.get("overrides", {}).get("icc") else {})})

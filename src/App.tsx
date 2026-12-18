@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, initApi } from './api';
 import ArrangeDialog from './components/ArrangeDialog';
+import BusyOverlay, { Busy } from './components/BusyOverlay';
 import Home from './components/Home';
 import { ExportTab, IssueList, PageTab, PhotoTab } from './components/Inspector';
 import LayoutsTab from './components/LayoutsTab';
@@ -41,7 +42,8 @@ export default function App() {
   const [tab, setTab] = useState<'page' | 'layouts' | 'photo' | 'export'>('page');
   const [profile, setProfile] = useState<Profile | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [busy, setBusy] = useState<{ label: string; frac?: number } | null>(null);
+  const [busy, setBusy] = useState<Busy | null>(null);
+  const activeJob = useRef<string | null>(null);
   const [toast, setToast] = useState<{ msg: string; kind: 'info' | 'error' } | null>(null);
   const [arrangeOpen, setArrangeOpen] = useState(false);
   const [exportOpts, setExportOpts] = useState<ExportOptions>(DEFAULT_EXPORT);
@@ -109,12 +111,32 @@ export default function App() {
   }, [project.pages, photos, exportOpts.dpi]);
 
   /* ------------------------------------------------------------------- import */
-  const pollJob = async <R,>(id: string, label: string): Promise<{ status: string; result: R; errors: any[] }> => {
-    for (;;) {
-      const j = await api.job<R>(id);
-      setBusy({ label, frac: j.total ? j.done / j.total : undefined });
-      if (j.status !== 'running') return j as any;
-      await sleep(250);
+  const pollJob = async <R,>(id: string, label: string, unit = 'photos'): Promise<{ status: string; result: R; errors: any[]; took: number }> => {
+    const startedAt = Date.now();
+    activeJob.current = id;
+    try {
+      for (;;) {
+        const j = await api.job<R>(id);
+        const frac = j.total ? j.done / j.total : undefined;
+        setBusy({ label, frac, done: j.done, total: j.total, startedAt, jobId: id, current: j.current, cached: j.cached, cancelling: j.status === 'cancelling', unit });
+        window.albphoto?.jobProgress(frac ?? -1);
+        if (j.status !== 'running' && j.status !== 'cancelling') return { ...(j as any), took: Date.now() - startedAt };
+        await sleep(250);
+      }
+    } finally { activeJob.current = null; window.albphoto?.jobProgress(-1); }
+  };
+  const cancelJob = () => {
+    const id = activeJob.current; if (!id) return;
+    setBusy((b) => (b ? { ...b, cancelling: true } : b));
+    api.cancelJob(id).catch((e) => notify(`Could not cancel: ${e.message ?? e}`, 'error'));
+  };
+  /** Tell the user a long task is done even if they switched to another app (system notification, dock bounce / taskbar flash). */
+  const announce = (title: string, body: string, tookMs: number) => {
+    if (tookMs < 8000) return;                           // quick jobs: the on-screen message is enough
+    if (window.albphoto) { window.albphoto.jobNotify(title, body).catch(() => {}); return; }
+    if (document.hidden && 'Notification' in window) {
+      if (Notification.permission === 'granted') new Notification(title, { body });
+      else if (Notification.permission === 'default') Notification.requestPermission();
     }
   };
   const importPaths = async (paths: string[]) => {
@@ -124,8 +146,13 @@ export default function App() {
       if (r.total === 0) { notify(r.skipped ? `Already imported (${r.skipped} photos)` : 'No supported photos found'); return; }
       const j = await pollJob<{ photos: Photo[] }>(r.job, 'Analysing photos…');
       const cur = projRef.current;
-      commit({ ...cur, photos: [...cur.photos, ...j.result.photos] });
-      notify(`Imported ${j.result.photos.length} photos${j.errors.length ? ` · ${j.errors.length} failed` : ''}${r.skipped ? ` · ${r.skipped} already in project` : ''}`, j.errors.length ? 'error' : 'info');
+      const got = j.result.photos.length;
+      if (got) commit({ ...cur, photos: [...cur.photos, ...j.result.photos] });
+      const msg = j.status === 'cancelled'
+        ? `Cancelled – kept the ${got} photo${got === 1 ? '' : 's'} analysed so far (${r.total - got - j.errors.length} not imported). Import the folder again to add the rest.`
+        : `Imported ${got} photos${j.errors.length ? ` · ${j.errors.length} failed` : ''}${r.skipped ? ` · ${r.skipped} already in project` : ''}`;
+      notify(msg, j.errors.length ? 'error' : 'info');
+      if (j.status !== 'cancelled') announce('Albphoto: photos analysed', `${got} photos are ready to arrange.`, j.took);
       if (j.errors.length) console.warn(j.errors);
     });
   };
@@ -310,13 +337,15 @@ export default function App() {
     const opts = { ...exportOpts, base_name: exportOpts.base_name.trim() || project.name };
     const infoReq = info.enabled ? { enabled: true, album: opts.base_name, customer: project.customer ?? '', notes: project.notes ?? '', created: project.created, include: info.include } : undefined;
     const r = await api.exportPages(pgs, project.photos.filter((p) => ids.has(p.id)), exportOpts.out_dir, opts, idxs.map((i) => i + 1), project.pages.length, infoReq);
-    const j = await pollJob<{ files: { file: string; w_px: number; h_px: number; overwritten: boolean; color_mode: string; profile: string | null; basic_cmyk: boolean }[]; info_pdf?: string }>(r.job, 'Exporting…');
+    const j = await pollJob<{ files: { file: string; w_px: number; h_px: number; overwritten: boolean; color_mode: string; profile: string | null; basic_cmyk: boolean }[]; info_pdf?: string }>(r.job, 'Exporting…', 'prints');
+    if (j.status === 'cancelled') { notify(`Export cancelled – prints already written stay in ${exportOpts.out_dir}`, 'error'); return; }
     if (j.status === 'error') throw new Error(j.errors[0]?.error ?? 'export failed');
     setLastExport(exportOpts.out_dir);
     const files = j.result.files, f = files[0];
     const over = files.filter((x) => x.overwritten).length;
     const names = files.length > 1 ? `${f.file.split(/[\\/]/).pop()} … ${files[files.length - 1].file.split(/[\\/]/).pop()}` : f.file.split(/[\\/]/).pop();
     notify(`Exported ${files.length} print(s): ${names} · ${f.w_px}×${f.h_px}px ${f.color_mode === 'cmyk' ? `CMYK (${f.basic_cmyk ? 'basic, no ICC profile' : f.profile})` : 'sRGB'}${over ? ` · replaced ${over} existing file(s)` : ''}${j.result.info_pdf ? ` · info sheet: ${j.result.info_pdf.split(/[\\/]/).pop()}` : ''}`, f.basic_cmyk ? 'error' : 'info');
+    announce('Albphoto: export finished', `${files.length} print${files.length === 1 ? '' : 's'}${j.result.info_pdf ? ' + info sheet' : ''} saved to ${exportOpts.out_dir}`, j.took);
   });
   const showPreview = () => page && guard('Rendering preview…', async () => {
     const cmyk = exportOpts.color_mode === 'cmyk';
@@ -347,7 +376,7 @@ export default function App() {
     return (
       <>
         <Home profile={profile} onEditProfile={() => setProfileOpen(true)} engineStatus={engine} onOpen={openProject} onCreate={createProject} onOpenFile={openFile} notify={notify} refreshKey={homeKey} ready={ready} />
-        {busy && <div className="busy" style={{ bottom: 40 }}><div>{busy.label}</div></div>}
+        {busy && <BusyOverlay busy={busy} onCancel={cancelJob} style={{ bottom: 40 }} />}
         {toast && <div className={`toast ${toast.kind}`} style={{ bottom: 30 }} onClick={() => setToast(null)}>{toast.msg}</div>}
         {profileOpen && profile && <ProfileDialog initial={profile} first={!profile.onboarded} onDone={(p) => { setProfile(p); setProfileOpen(false); }} onClose={() => setProfileOpen(false)} />}
       </>
@@ -451,7 +480,7 @@ export default function App() {
       {profileOpen && profile && <ProfileDialog initial={profile} first={!profile.onboarded} onDone={(p) => { setProfile(p); setProfileOpen(false); }} onClose={() => setProfileOpen(false)} />}
       {arrangeOpen && <ArrangeDialog initial={project.settings} sizes={sizes} photos={project.photos} onRun={runArrange} onClose={() => setArrangeOpen(false)} />}
       {previewUrl && <div className="modal" onMouseDown={() => { URL.revokeObjectURL(previewUrl); setPreviewUrl(null); }}><img className="previewimg" src={previewUrl} alt="Rendered preview" /></div>}
-      {busy && <div className="busy"><div>{busy.label}</div>{busy.frac != null && <div className="bar"><i style={{ width: `${Math.round(busy.frac * 100)}%` }} /></div>}</div>}
+      {busy && <BusyOverlay busy={busy} onCancel={cancelJob} />}
       {toast && <div className={`toast ${toast.kind}`} onClick={() => setToast(null)}>{toast.msg}</div>}
     </div>
   );

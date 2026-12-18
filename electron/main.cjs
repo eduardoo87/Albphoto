@@ -1,5 +1,5 @@
 // Electron main process: starts the local Python engine, then opens the UI.
-const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, Notification, dialog, ipcMain, shell } = require('electron');
 const { spawn } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -109,6 +109,7 @@ async function startEngine() {
   await waitHealthy(engineInfo.url, token, 30000, (h) => h.warm);
 }
 
+let mainWin = null;
 function createWindow() {
   const win = new BrowserWindow({
     width: 1500, height: 940, minWidth: 1100, minHeight: 700,
@@ -128,6 +129,8 @@ function createWindow() {
       app.quit();
     });
   }
+  mainWin = win;
+  win.on('closed', () => { mainWin = null; });
   return win;
 }
 
@@ -185,3 +188,23 @@ app.whenReady().then(async () => {
 });
 app.on('before-quit', () => { app.isQuitting = true; if (engine) engine.kill(); });
 app.on('window-all-closed', () => app.quit());
+
+// ---- long-running jobs: taskbar / dock progress and a system notification when they finish
+ipcMain.handle('job-progress', (_e, frac) => {
+  if (mainWin && !mainWin.isDestroyed()) mainWin.setProgressBar(typeof frac === 'number' && frac >= 0 ? Math.min(1, frac) : -1);
+});
+ipcMain.handle('job-notify', (_e, { title, body }) => {
+  const win = mainWin;
+  const away = !win || win.isDestroyed() || !win.isFocused();
+  if (win && !win.isDestroyed()) win.setProgressBar(-1);
+  if (!away) return { shown: false, away: false };          // you are looking at the app: the in-app message is enough
+  if (process.platform === 'darwin' && app.dock) app.dock.bounce('informational');
+  if (win && !win.isDestroyed() && process.platform !== 'darwin') win.flashFrame(true);   // flashes the taskbar button until you return
+  let shown = false;
+  if (Notification.isSupported()) {
+    const n = new Notification({ title: String(title).slice(0, 120), body: String(body).slice(0, 300), silent: false });
+    n.on('click', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+    n.show(); shown = true;
+  }
+  return { shown, away: true };
+});

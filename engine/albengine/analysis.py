@@ -3,6 +3,7 @@ plus duplicate / burst grouping."""
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 from datetime import datetime
@@ -19,6 +20,7 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp", ".heic"
 THUMB_SIDE = 720
 BLUR_THRESHOLD = 35.0     # block-Laplacian variance (90th percentile) below which a photo is "soft"
 EYES_CLOSED = 0.55
+ANALYZER_VERSION = 1      # bump when the analysis changes, so cached results are recomputed
 
 
 def photo_id(path: Path) -> str:
@@ -129,6 +131,33 @@ def analyze_photo(path: str | os.PathLike, cache_dir: str | os.PathLike, detect_
     }
     info["quality"] = quality_score(info)
     return info
+
+
+def analyze_cached(path: str | os.PathLike, cache_dir: str | os.PathLike) -> tuple[dict, bool]:
+    """analyze_photo, but results are remembered on disk (keyed by path+size+mtime), so a photo that was analysed
+    before - in another project, or after the cache of a project was cleared - is instant. Returns (info, was_cached)."""
+    path, cache_dir = Path(path), Path(cache_dir)
+    pid = photo_id(path)
+    entry = cache_dir / "analysis" / f"{pid}.json"
+    thumb = cache_dir / "thumbs" / f"{pid}.jpg"
+    if entry.exists() and thumb.exists():
+        try:
+            data = json.loads(entry.read_text())
+            if data.get("_v") == ANALYZER_VERSION:
+                data.pop("_v")
+                data["path"], data["name"] = str(path), path.name       # the file may have moved with the same id inputs
+                return data, True
+        except (OSError, ValueError):
+            pass
+    info = analyze_photo(path, cache_dir)
+    try:
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        tmp = entry.with_suffix(".tmp")
+        tmp.write_text(json.dumps({**info, "_v": ANALYZER_VERSION}))
+        tmp.replace(entry)
+    except OSError:
+        pass                                                           # a full disk must not break importing
+    return info, False
 
 
 def quality_score(p: dict) -> float:

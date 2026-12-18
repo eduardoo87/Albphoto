@@ -214,7 +214,7 @@ def _wait(client, job, timeout=60):
     t = time.time()
     while time.time() - t < timeout:
         j = client.get(f"/api/jobs/{job}").json()
-        if j["status"] != "running":
+        if j["status"] not in ("running", "cancelling"):
             return j
         time.sleep(0.1)
     raise TimeoutError
@@ -264,3 +264,71 @@ def test_export_writes_info_pdf_only_when_asked(client, tmp_path):
     if shutil.which("pdftotext"):
         txt = _pdf_text(pdf)
         assert "Ana" in txt and "5 January 2026" in txt and "A4" in txt and "Trip_01.jpg" not in txt
+
+
+# ------------------------------------------------------------------ long-running jobs: progress, cancel, cache
+
+def _make_jpegs(d, n):
+    d.mkdir(exist_ok=True)
+    for i in range(n):
+        Image.new("RGB", (400, 300), (i * 9 % 255, 80, 120)).save(d / f"j{i:02d}.jpg")
+    return d
+
+
+def test_import_is_cached_on_second_run(client, tmp_path):
+    lib = _make_jpegs(tmp_path / "lib", 6)
+    first = _wait(client, client.post("/api/import", json={"paths": [str(lib)]}).json()["job"])
+    assert first["status"] == "done" and first["cached"] == 0 and len(first["result"]["photos"]) == 6
+    second = _wait(client, client.post("/api/import", json={"paths": [str(lib)]}).json()["job"])
+    assert second["status"] == "done" and second["cached"] == 6        # nothing re-analysed
+    assert {p["id"] for p in second["result"]["photos"]} == {p["id"] for p in first["result"]["photos"]}
+    assert all(p["faces"] == q["faces"] for p, q in zip(sorted(first["result"]["photos"], key=lambda p: p["id"]), sorted(second["result"]["photos"], key=lambda p: p["id"])))
+
+
+def test_import_can_be_cancelled_and_keeps_partial_results(client, tmp_path, monkeypatch):
+    from albengine import analysis
+    lib = _make_jpegs(tmp_path / "lib", 40)
+    real = analysis.analyze_cached
+
+    def slow(path, cache):
+        time.sleep(0.15)
+        return real(path, cache)
+
+    monkeypatch.setattr(analysis, "analyze_cached", slow)
+    job = client.post("/api/import", json={"paths": [str(lib)]}).json()["job"]
+    time.sleep(0.5)
+    r = client.post(f"/api/jobs/{job}/cancel").json()
+    assert r["status"] in ("cancelling", "cancelled")
+    j = _wait(client, job, timeout=30)
+    assert j["status"] == "cancelled"
+    n = len(j["result"]["photos"])
+    assert 0 < n < 40, n                                                # some finished, the rest were skipped
+    assert j["done"] == j["total"] == 40
+    assert client.post("/api/jobs/nope/cancel").status_code == 404
+
+
+def test_export_can_be_cancelled(client, tmp_path, monkeypatch):
+    from albengine import render
+    img = tmp_path / "p.jpg"
+    Image.new("RGB", (800, 600), (90, 140, 200)).save(img)
+    photo = {**_fake("p0", 800, 600), "path": str(img)}
+    pages = []
+    for _ in range(12):
+        pg = arrange.make_page({**arrange.DEFAULT_SETTINGS}, 297, 210)
+        layout.layout_page(pg, [photo])
+        pages.append(pg)
+    real = render.render_page
+
+    def slow(*a, **k):
+        time.sleep(0.2)
+        return real(*a, **k)
+
+    monkeypatch.setattr(render, "render_page", slow)
+    out = tmp_path / "out"
+    job = client.post("/api/export", json={"pages": pages, "photos": [photo], "out_dir": str(out), "options": {"dpi": 72, "base_name": "T"}}).json()["job"]
+    time.sleep(0.7)
+    client.post(f"/api/jobs/{job}/cancel")
+    j = _wait(client, job, timeout=30)
+    assert j["status"] == "cancelled" and "cancelled after" in j["errors"][0]["error"]
+    written = list(out.glob("T_*.jpg"))
+    assert 0 < len(written) < 12

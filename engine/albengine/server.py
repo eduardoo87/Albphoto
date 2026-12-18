@@ -34,7 +34,7 @@ async def auth(request: Request, call_next):
 
 
 JOBS: dict[str, dict] = {}
-POOL = ThreadPoolExecutor(max_workers=max(2, min(6, (os.cpu_count() or 4) - 1)))
+POOL = ThreadPoolExecutor(max_workers=max(2, min(8, (os.cpu_count() or 4) - 1)))
 
 
 def _job(kind: str, total: int) -> dict:
@@ -69,6 +69,25 @@ def get_job(job_id: str):
     return j
 
 
+def _settle(job: dict) -> None:
+    """Called under the job lock after every finished unit of work."""
+    if job["done"] >= job["total"] and job["status"] in ("running", "cancelling"):
+        job["status"] = "cancelled" if job["status"] == "cancelling" else "done"
+        job["finished"] = time.time()
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str):
+    """Ask a running job to stop. Imports keep what was already analysed; exports keep the files already written."""
+    j = JOBS.get(job_id)
+    if not j:
+        raise HTTPException(404, "no such job")
+    if j["status"] == "running":
+        j["cancel"] = True
+        j["status"] = "cancelling"
+    return {"id": j["id"], "status": j["status"]}
+
+
 @app.post("/api/import")
 def import_photos(body: dict):
     """body: {paths: [...files or folders], recursive: true, skip_ids: [...already imported ids]}"""
@@ -82,22 +101,31 @@ def import_photos(body: dict):
         except OSError:
             pass
     job = _job("import", len(todo))
-    job["result"] = {"photos": []}
+    job.update({"result": {"photos": []}, "current": [], "cached": 0, "cancel": False})
     lock = threading.Lock()
 
     def work(f: Path):
+        if job["cancel"]:                       # cancelled before we started: skip quickly
+            with lock:
+                job["done"] += 1
+                _settle(job)
+            return
+        with lock:
+            job["current"].append(f.name)
         try:
-            info = analysis.analyze_photo(f, CACHE_DIR)
+            info, was_cached = analysis.analyze_cached(f, CACHE_DIR)
             with lock:
                 job["result"]["photos"].append(info)
+                job["cached"] += was_cached
         except Exception as e:
             with lock:
                 job["errors"].append({"file": str(f), "error": f"{type(e).__name__}: {e}"})
         finally:
             with lock:
                 job["done"] += 1
-                if job["done"] >= job["total"]:
-                    job["status"] = "done"
+                if f.name in job["current"]:
+                    job["current"].remove(f.name)
+                _settle(job)
 
     if not todo:
         job["status"] = "done"
@@ -253,18 +281,22 @@ def export(body: dict):
     pages, pb = body["pages"], _by_id(body["photos"])
     opts = body.get("options", {})
     job = _job("export", len(pages))
+    job["cancel"] = False
 
     def run():
         try:
             def prog(n, total):
                 job["done"] = n
             numbers = body.get("numbers")
-            files = render.export_pages(pages, pb, body["out_dir"], opts, prog, numbers, body.get("total"))
+            files = render.export_pages(pages, pb, body["out_dir"], opts, prog, numbers, body.get("total"), cancel=lambda: job.get("cancel"))
             job["result"] = {"files": files}
             info = body.get("info") or {}
             if info.get("enabled"):
                 job["result"]["info_pdf"] = _write_info_sheet(info, pages, numbers or list(range(1, len(pages) + 1)), files, opts, body["out_dir"])
             job["status"] = "done"
+        except render.Cancelled as e:
+            job["status"] = "cancelled"
+            job["errors"].append({"error": str(e)})
         except Exception as e:
             job["status"] = "error"
             job["errors"].append({"error": f"{type(e).__name__}: {e}"})

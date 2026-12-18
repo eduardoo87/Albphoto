@@ -11,4 +11,6 @@ contextBridge.exposeInMainWorld('albphoto', {
   openProjectPath: () => ipcRenderer.invoke('open-project-path'),
   reveal: (p) => ipcRenderer.invoke('reveal', p),
   openPath: (p) => ipcRenderer.invoke('open-path', p),
+  jobProgress: (frac) => ipcRenderer.invoke('job-progress', frac),
+  jobNotify: (title, body) => ipcRenderer.invoke('job-notify', { title, body }),
 });

@@ -24,7 +24,7 @@ async function req<T>(path: string, body?: unknown): Promise<T> {
   return r.json() as Promise<T>;
 }
 
-export interface Job<R = any> { id: string; status: 'running' | 'done' | 'error'; done: number; total: number; errors: { file?: string; error: string }[]; result: R }
+export interface Job<R = any> { id: string; status: 'running' | 'cancelling' | 'cancelled' | 'done' | 'error'; done: number; total: number; errors: { file?: string; error: string }[]; result: R; current?: string[]; cached?: number }
 export type PageResult = { page: Page; issues: Issue[]; summary: { critical: number; warning: number; info: number } };
 
 const subset = (page: Page, photos: Map<string, Photo>) => page.cells.map((c) => photos.get(c.photo_id)).filter(Boolean) as Photo[];
@@ -34,6 +34,7 @@ export const api = {
   sizes: () => req<SizeDef[]>('/api/sizes'),
   importPhotos: (paths: string[], skip_ids: string[]) => req<{ job: string; total: number; skipped: number }>('/api/import', { paths, skip_ids, recursive: true }),
   job: <R,>(id: string) => req<Job<R>>(`/api/jobs/${id}`),
+  cancelJob: (id: string) => req<{ id: string; status: string }>(`/api/jobs/${id}/cancel`, {}),
   arrange: (photos: Photo[], settings: Partial<Settings>) => req<{ settings: Settings; photos: Photo[]; events: EventT[]; pages: Page[]; excluded: { id: string; reason: string }[] }>('/api/arrange', { photos, settings }),
   analyze: (page: Page, photos: Map<string, Photo>, exportOpts?: unknown) => req<{ issues: Issue[]; summary: any; output: PageOutput; lines: any[] }>('/api/page/analyze', { page, photos: subset(page, photos), export: exportOpts }),
   autofix: (page: Page, photos: Map<string, Photo>) => req<PageResult & { fix: { before: number; after: number; actions: string[] } }>('/api/page/autofix', { page, photos: subset(page, photos) }),

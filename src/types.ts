@@ -63,6 +63,7 @@ declare global {
       pickPhotos(): Promise<string[]>; pickFolder(title?: string): Promise<string | null>; pickIcc(): Promise<string | null>;
       saveProjectPath(def?: string): Promise<string | null>; openProjectPath(): Promise<string | null>;
       reveal(p: string): Promise<void>; openPath(p: string): Promise<void>;
+      jobProgress(frac: number): Promise<void>; jobNotify(title: string, body: string): Promise<{ shown: boolean; away: boolean }>;
     };
   }
 }
