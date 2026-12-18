@@ -23,6 +23,13 @@ React canvas / inspector                              EXIF · faces · quality �
 | **Export** | By **dpi** (150/200/300/400/600/custom) or by **exact pixels** (long edge). JPEG, TIFF (LZW), PNG (sRGB only), or one multi-page PDF at true physical size. Optional bleed, crop marks and fold ticks. **Colour: sRGB or CMYK** – CMYK uses an ICC profile (the OS's, e.g. SWOP, picked automatically, or your print lab's `.icc`), and Preview soft-proofs it. **File names** are numbered per print from the project name: `Summer in Lisbon_01.jpg`, `_02`, … (a partial export keeps each print's album number; optional size suffix; PDF is `<name>.pdf`). Shows the exact pixel size per page before you export. |
 | **Projects** | The app opens on a **project list** (cover photo, pages, photos, last edited) with New, Open file, Rename, Duplicate and Delete (deleted projects go to a `.trash` folder, photos are never touched). Projects live in `Documents/Albphoto Projects` as `.albphoto` JSON and **autosave** as you work; the photo analysis is stored, so re-opening is instant. |
 
+## Credits & licence
+
+Created by **Eduard Stefan**. Albphoto is **free to use** (see [`LICENSE`](LICENSE)): free of charge for personal and
+commercial work; selling the app itself or distributing modified versions needs the author's permission. The startup
+splash and the About box show this; the wording lives in `electron/credits.cjs` and `electron/splash.html`.
+(The licence text is a plain-language template – have a lawyer review it before you rely on it.)
+
 ## Run it (development)
 
 Prereqs: Node 20+, Python 3.10+.

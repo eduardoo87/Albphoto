@@ -44,13 +44,16 @@ def _job(kind: str, total: int) -> dict:
     return j
 
 
+@app.on_event("startup")
+def _warm_models():
+    threading.Thread(target=faces.warm, daemon=True, name="warm-faces").start()
+
+
 @app.get("/api/health")
 def health():
-    try:
-        backend = faces.get_backend().name
-    except Exception as e:  # pragma: no cover
-        backend = f"unavailable: {e}"
-    return {"ok": True, "version": __version__, "face_backend": backend}
+    if not faces.is_warm():            # never block the splash: report "not warm yet"
+        return {"ok": True, "version": __version__, "warm": False, "face_backend": None}
+    return {"ok": True, "version": __version__, "warm": True, "face_backend": faces.warm_backend_name()}
 
 
 @app.get("/api/sizes")

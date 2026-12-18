@@ -154,6 +154,27 @@ def detect_faces(rgb: np.ndarray) -> list[Face]:
     return faces
 
 
+_warm = {"done": False, "backend": None}
+
+
+def warm() -> None:
+    """Import MediaPipe and load the face model once so the first import of a folder is not slow."""
+    try:
+        _warm["backend"] = _make_backend().name
+    except Exception as e:
+        _warm["backend"] = f"unavailable: {e}"
+    finally:
+        _warm["done"] = True
+
+
+def is_warm() -> bool:
+    return _warm["done"]
+
+
+def warm_backend_name() -> str | None:
+    return _warm["backend"]
+
+
 @atexit.register
 def _close_all() -> None:
     for b in _registry:

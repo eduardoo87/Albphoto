@@ -34,10 +34,34 @@
   "build": {
     "appId": "com.albphoto.app",
     "productName": "Albphoto",
-    "files": ["electron/**", "dist/**", "package.json"],
-    "extraResources": [{ "from": "engine-dist", "to": "engine" }],
-    "mac": { "category": "public.app-category.photography", "target": ["dmg"] },
-    "win": { "target": ["nsis"] },
-    "directories": { "output": "release" }
-  }
+    "files": [
+      "electron/**",
+      "dist/**",
+      "package.json",
+      "LICENSE"
+    ],
+    "extraResources": [
+      {
+        "from": "engine-dist",
+        "to": "engine"
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.photography",
+      "target": [
+        "dmg"
+      ]
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "directories": {
+      "output": "release"
+    },
+    "copyright": "Copyright \u00a9 2026 Eduard Stefan"
+  },
+  "author": "Eduard Stefan",
+  "license": "SEE LICENSE IN LICENSE"
 }

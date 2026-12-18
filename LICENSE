@@ -1,0 +1,21 @@
+Albphoto – Free to use licence
+
+Copyright (c) 2026 Eduard Stefan. All rights reserved except as granted below.
+
+Permission is granted to anyone to download, install and use Albphoto free of
+charge, for personal or commercial work, including printing and selling the
+albums and prints you make with it.
+
+You may not sell Albphoto itself, charge for access to it, or distribute modified
+versions of it, without written permission from the copyright holder. Unmodified
+copies of the official installers may be shared freely.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHOR BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM THE USE OF THE
+SOFTWARE.
+
+Third-party components keep their own licences, for example Electron (MIT), React
+(MIT), MediaPipe (Apache-2.0), OpenCV (Apache-2.0 / BSD-style), Pillow (HPND) and
+FastAPI (MIT).

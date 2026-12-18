@@ -166,3 +166,5 @@ button.seg.on, button.chip.on, .filters button.on { background: var(--accent); c
 .homehead .primary.big { width: auto; margin: 0; }
 .homehead button, .homehead .brand { white-space: nowrap; }
 .homeempty .primary.big { width: auto; }
+.homefoot { margin-top: 8px; }
+.freepill { color: var(--good); border: 1px solid rgba(71,201,122,.4); border-radius: 12px; padding: 0 8px; }

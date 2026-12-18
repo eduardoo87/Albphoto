@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+<title>Albphoto</title>
+<style>
+  :root { --blue:#5aa2ff; --violet:#a07bff; --pink:#ff46c8; --green:#47c97a; --ink:#e9ecf2; --dim:#8d95a5; }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; cursor: default; }
+  body { font: 13px/1.4 -apple-system, "SF Pro Text", "Segoe UI", system-ui, sans-serif; color: var(--ink); padding: 18px; }
+  .card { position: relative; width: 100%; height: 100%; border-radius: 18px; overflow: hidden;
+    background: radial-gradient(120% 90% at 20% 0%, #202637 0%, #14161c 55%, #0d0f13 100%);
+    border: 1px solid rgba(255,255,255,.08); box-shadow: 0 18px 50px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.06);
+    display: flex; flex-direction: column; align-items: center; padding: 30px 36px 0; animation: appear .45s ease-out both; }
+  body.closing .card { animation: leave .35s ease-in forwards; }
+  @keyframes appear { from { opacity: 0; transform: scale(.97) translateY(6px); } to { opacity: 1; transform: none; } }
+  @keyframes leave { to { opacity: 0; transform: scale(1.02); } }
+
+  .glow { position: absolute; width: 380px; height: 380px; border-radius: 50%; filter: blur(70px); opacity: .28; pointer-events: none; }
+  .glow.a { background: var(--blue); left: -120px; top: -160px; animation: drift1 9s ease-in-out infinite alternate; }
+  .glow.b { background: var(--violet); right: -140px; bottom: -200px; animation: drift2 11s ease-in-out infinite alternate; }
+  @keyframes drift1 { to { transform: translate(90px, 50px); } }
+  @keyframes drift2 { to { transform: translate(-80px, -40px); } }
+
+  .logo { width: 124px; height: 100px; position: relative; z-index: 1; overflow: visible; }
+  .frame { fill: none; stroke: url(#g); stroke-width: 3; stroke-linecap: round; stroke-dasharray: 100; stroke-dashoffset: 100; animation: draw 1s .1s cubic-bezier(.4,0,.2,1) forwards; }
+  @keyframes draw { to { stroke-dashoffset: 0; } }
+  .tile { transform-box: fill-box; transform-origin: center; opacity: 0; animation: pop .55s cubic-bezier(.2,1.3,.4,1) forwards; }
+  .t1 { animation-delay: .55s; } .t2 { animation-delay: .75s; } .t3 { animation-delay: .9s; }
+  @keyframes pop { from { opacity: 0; transform: scale(.4); } to { opacity: 1; transform: scale(1); } }
+  .face { opacity: 0; animation: fadein .4s 1.15s forwards; }
+  @keyframes fadein { to { opacity: 1; } }
+  .bracket { fill: none; stroke: var(--green); stroke-width: 2; stroke-linecap: round; opacity: 0; animation: lock .5s 1.35s cubic-bezier(.2,1.2,.4,1) forwards, blink 2.4s 2.2s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+  @keyframes lock { from { opacity: 0; transform: scale(1.6); } to { opacity: 1; transform: scale(1); } }
+  @keyframes blink { 50% { opacity: .45; } }
+  .fold { stroke: var(--pink); stroke-width: 2; stroke-dasharray: 5 4; stroke-dashoffset: 0; opacity: 0; animation: foldin .5s 1.6s forwards, march 1.2s 1.6s linear infinite; }
+  @keyframes foldin { to { opacity: .95; } } @keyframes march { to { stroke-dashoffset: -18; } }
+  .foldband { fill: rgba(255,70,200,.12); opacity: 0; animation: fadein .5s 1.7s forwards; }
+
+  h1 { margin-top: 16px; font-size: 34px; font-weight: 700; letter-spacing: -.5px; z-index: 1;
+    background: linear-gradient(90deg, #fff 0%, #cfd8ff 50%, #fff 100%); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
+    opacity: 0; animation: rise .7s .5s forwards, sheen 3.2s 1.4s ease-in-out infinite; }
+  @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  @keyframes sheen { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+  .tag { margin-top: 2px; color: var(--dim); letter-spacing: .3px; z-index: 1; opacity: 0; animation: rise .7s .7s forwards; }
+
+  .progress { margin-top: 26px; width: 100%; max-width: 380px; z-index: 1; opacity: 0; animation: rise .6s .9s forwards; }
+  .bar { height: 4px; border-radius: 4px; background: rgba(255,255,255,.08); overflow: hidden; }
+  .fill { position: relative; height: 100%; width: 4%; border-radius: 4px; background: linear-gradient(90deg, var(--blue), var(--violet)); transition: width .9s cubic-bezier(.2,.8,.2,1); overflow: hidden; }
+  .fill::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255,255,255,.6), transparent); transform: translateX(-100%); animation: shimmer 1.4s infinite; }
+  @keyframes shimmer { to { transform: translateX(100%); } }
+  .stage { margin-top: 9px; height: 18px; text-align: center; color: var(--dim); font-size: 12px; transition: opacity .2s; }
+  .stage.err { color: #ff7b7b; }
+
+  .foot { margin-top: auto; width: calc(100% + 72px); padding: 12px 36px 14px; display: flex; justify-content: space-between; align-items: center; gap: 12px;
+    border-top: 1px solid rgba(255,255,255,.07); background: rgba(0,0,0,.18); z-index: 1; font-size: 11.5px; color: var(--dim); opacity: 0; animation: fadein .8s 1.2s forwards; }
+  .foot b { color: var(--ink); font-weight: 600; }
+  .pill { padding: 2px 9px; border-radius: 20px; border: 1px solid rgba(71,201,122,.5); color: var(--green); background: rgba(71,201,122,.08); font-weight: 600; white-space: nowrap; }
+  .ver { position: absolute; top: 12px; right: 16px; font-size: 11px; color: rgba(255,255,255,.28); z-index: 1; }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; }
+    .frame { stroke-dashoffset: 0; }
+  }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="glow a"></div><div class="glow b"></div>
+    <div class="ver" id="ver"></div>
+    <svg class="logo" viewBox="0 0 124 100" aria-hidden="true">
+      <defs>
+        <linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5aa2ff"/><stop offset="1" stop-color="#a07bff"/></linearGradient>
+        <linearGradient id="p1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6a45a"/><stop offset="1" stop-color="#d2527a"/></linearGradient>
+        <linearGradient id="p2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5aa2ff"/><stop offset="1" stop-color="#3b57c9"/></linearGradient>
+        <linearGradient id="p3" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#47c97a"/><stop offset="1" stop-color="#1f8f93"/></linearGradient>
+      </defs>
+      <rect class="frame" x="2" y="2" width="120" height="96" rx="12" pathLength="100"/>
+      <rect class="tile t1" x="10" y="10" width="54" height="80" rx="6" fill="url(#p1)"/>
+      <rect class="tile t2" x="70" y="10" width="44" height="38" rx="6" fill="url(#p2)"/>
+      <rect class="tile t3" x="70" y="54" width="44" height="36" rx="6" fill="url(#p3)"/>
+      <g class="face"><circle cx="37" cy="40" r="9" fill="rgba(255,255,255,.88)"/><path d="M21 78 C21 62 53 62 53 78 Z" fill="rgba(255,255,255,.88)"/></g>
+      <path class="bracket" d="M24 28 h-4 v-4 M50 28 h4 v-4 M24 52 h-4 v4 M50 52 h4 v4"/>
+      <rect class="foldband" x="64" y="4" width="6" height="92"/>
+      <line class="fold" x1="67" y1="2" x2="67" y2="98"/>
+    </svg>
+    <h1>Albphoto</h1>
+    <div class="tag">Smart, print-ready photo albums</div>
+    <div class="progress"><div class="bar"><div class="fill" id="fill"></div></div><div class="stage" id="stage">Starting…</div></div>
+    <div class="foot">
+      <span>Created by <b id="author">Eduard Stefan</b></span>
+      <span class="pill">Free to use · Free license</span>
+    </div>
+  </div>
+<script>
+  const fill = document.getElementById('fill'), stage = document.getElementById('stage');
+  window.splash.onStatus(({ text, pct, error }) => {
+    if (text) { stage.textContent = text; stage.classList.toggle('err', !!error); }
+    if (typeof pct === 'number') fill.style.width = Math.max(4, Math.min(100, pct)) + '%';
+  });
+  window.splash.onInfo(({ version, author }) => { if (version) document.getElementById('ver').textContent = 'v' + version; if (author) document.getElementById('author').textContent = author; });
+  window.splash.onClose(() => document.body.classList.add('closing'));
+</script>
+</body>
+</html>

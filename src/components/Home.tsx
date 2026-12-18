@@ -92,6 +92,7 @@ export default function Home({ engineStatus, onOpen, onCreate, onOpenFile, notif
         ))}
       </div>
       <div className="homefoot dim">{dir && `Projects are saved automatically in ${dir}`} · {engineStatus}</div>
+      <div className="homefoot dim">Albphoto · Created by Eduard Stefan · <span className="freepill">Free to use · Free license</span></div>
     </div>
   );
 }
