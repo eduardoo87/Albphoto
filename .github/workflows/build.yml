@@ -28,16 +28,14 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: '3.12', cache: pip, cache-dependency-path: engine/requirements.txt }
 
-      - name: qpdf (pikepdf has no prebuilt wheel for Intel macOS, so it compiles against it)
-        if: matrix.name == 'mac-intel'
-        run: brew install qpdf
-
       - name: Python environment + engine tests
         shell: bash
         run: |
           python -m venv .venv
           if [ -f .venv/bin/activate ]; then . .venv/bin/activate; else . .venv/Scripts/activate; fi
           python -m pip install --upgrade pip
+          # Newer pikepdf releases have no prebuilt Intel-macOS wheel (compiling it takes an hour); 8.15.1 does.
+          if [ "${{ matrix.name }}" = "mac-intel" ]; then pip install --only-binary=:all: "pikepdf==8.15.1"; fi
           pip install -r engine/requirements.txt
           cd engine && python -m pytest -q tests
 
