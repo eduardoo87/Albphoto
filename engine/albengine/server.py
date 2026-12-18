@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 
-from . import __version__, analysis, arrange, color, faceid, faces, infosheet, layout, profile, projects, render, safety, selector, sizes, suggest
+from . import __version__, analysis, arrange, color, faceid, faces, infosheet, layout, profile, projects, render, safety, selector, sizes, smart, suggest
 
 CACHE_DIR = Path(os.environ.get("ALB_CACHE", Path.home() / ".albphoto-cache"))
 TOKEN = os.environ.get("ALB_TOKEN", "")
@@ -142,6 +142,44 @@ def thumb(pid: str):
     return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
 
 
+# ------------------------------------------------------------------------------------------------ smart model
+@app.get("/api/smart/status")
+def smart_status():
+    return smart.status()
+
+
+@app.post("/api/smart/download")
+def smart_download():
+    """One-time download of the CLIP image model (~90 MB) into the app's config folder. Resumable, cancellable, checksum-verified."""
+    if smart.installed():
+        raise HTTPException(409, "already installed")
+    total_mb = -(-smart.MODEL["bytes"] // 1_000_000)
+    job = _job("smart-download", total_mb)
+    job.update({"cancel": False, "current": ["smart model (CLIP, MIT licence)"]})
+
+    def run():
+        try:
+            smart.download(progress=lambda have, tot: job.__setitem__("done", min(total_mb, have // 1_000_000)),
+                           cancel=lambda: job["cancel"])
+            job["done"] = total_mb
+            job["status"] = "done"
+        except InterruptedError:
+            job["status"] = "cancelled"
+        except Exception as e:
+            job["errors"].append({"error": f"{type(e).__name__}: {e}"})
+            job["status"] = "error"
+        job["finished"] = time.time()
+
+    threading.Thread(target=run, daemon=True, name="smart-download").start()
+    return {"job": job["id"], "total": total_mb}
+
+
+@app.post("/api/smart/remove")
+def smart_remove():
+    smart.remove()
+    return smart.status()
+
+
 # ------------------------------------------------------------------------------------------------------ Selector
 SCANS: dict[str, dict] = {}        # scan id -> {root, files{id: Path}, items[], analysis{id: info}, clusters[]}
 MAX_SCANS = 4
@@ -156,7 +194,7 @@ def _scan(sid: str) -> dict:
 
 @app.get("/api/selector/styles")
 def selector_styles():
-    return {"styles": selector.styles_public(), "counts": [10, 20, 30, 40], "people_ready": faceid.available()}
+    return {"styles": selector.styles_public(), "counts": [10, 20, 30, 40], "people_ready": faceid.available(), "smart": smart.status()}
 
 
 @app.post("/api/selector/scan")
@@ -246,7 +284,9 @@ def selector_analyze(sid: str, body: dict):
     job.update({"cancel": False, "current": [], "cached": 0})
     lock = threading.Lock()
     prints: dict[str, list[dict]] = {}
+    embs: dict[str, object] = {}
     use_ids = faceid.available()
+    use_smart = bool(body.get("smart", True)) and smart.installed()
 
     def work(pid: str, f: Path):
         if job["cancel"]:
@@ -258,6 +298,10 @@ def selector_analyze(sid: str, body: dict):
         try:
             info, was_cached = analysis.analyze_cached(f, CACHE_DIR)
             fp = _faceprints(pid, CACHE_DIR / "thumbs" / f"{pid}.jpg") if use_ids and info["faces"] else []
+            if use_smart:
+                e = smart.embed_cached(pid, CACHE_DIR / "thumbs" / f"{pid}.jpg", CACHE_DIR)
+                info["smart"] = smart.describe(e)
+                embs[pid] = e
             with lock:
                 sc["analysis"][pid] = info
                 prints[pid] = fp
@@ -278,9 +322,9 @@ def selector_analyze(sid: str, body: dict):
             fu.result()
         if not job["cancel"]:
             job["current"] = ["working out who is who…"]
-            _build_people(sc, sid, prints)
-        job["result"] = {"analysed": len(sc["analysis"]), "people": selector.people_summary(sc["clusters"]),
-                         "people_ready": use_ids}
+            _build_people(sc, sid, prints, use_smart)
+        job["result"] = {"analysed": len(sc["analysis"]), "people": selector.people_summary(sc["clusters"], sc.get("roles")),
+                         "people_ready": use_ids, "smart": use_smart}
         job["status"] = "cancelled" if job["cancel"] else "done"
         job["finished"] = time.time()
 
@@ -288,7 +332,7 @@ def selector_analyze(sid: str, body: dict):
     return {"job": job["id"], "total": len(todo)}
 
 
-def _build_people(sc: dict, sid: str, prints: dict[str, list[dict]]) -> None:
+def _build_people(sc: dict, sid: str, prints: dict[str, list[dict]], use_smart: bool = False) -> None:
     from PIL import Image
     allfaces = [(pid, f) for pid, fs in prints.items() for f in fs]
     sc["clusters"] = faceid.cluster(allfaces) if allfaces else []
@@ -309,6 +353,31 @@ def _build_people(sc: dict, sid: str, prints: dict[str, list[dict]]) -> None:
             pass
     for pid, info in sc["analysis"].items():
         info["people"] = sorted(seen.get(pid, ()))
+    sc["roles"] = {}
+    if use_smart and sc["clusters"]:
+        sc["roles"] = _find_couple(sc)
+
+
+def _find_couple(sc: dict) -> dict:
+    """Show the smart model each recurring person's face *and clothes* and ask who looks like a bride / a groom."""
+    from PIL import Image
+    people = []
+    for c in sc["clusters"][:8]:
+        if len(c["photos"]) < 2:
+            continue
+        scores = []
+        for pid, f in sorted(c["faces"], key=lambda m: -m[1]["w"] * m[1]["h"] * m[1]["score"])[:4]:
+            try:
+                with Image.open(CACHE_DIR / "thumbs" / f"{pid}.jpg") as im:
+                    W, H = im.size
+                    box = (max(0, (f["x"] - 0.9 * f["w"]) * W), max(0, (f["y"] - 0.5 * f["h"]) * H),
+                           min(W, (f["x"] + 1.9 * f["w"]) * W), min(H, (f["y"] + 4.5 * f["h"]) * H))
+                    scores.append(smart.role_scores(smart.embed(im.convert("RGB").crop(tuple(int(v) for v in box)))))
+            except Exception:
+                continue
+        people.append({"id": c["id"], "photos": len(c["photos"]), "scores": scores})
+    found = smart.pick_couple(people)
+    return {cid: role for role, cid in found.items() if cid}
 
 
 @app.get("/api/selector/{sid}/face/{cid}.jpg")
@@ -331,7 +400,7 @@ def selector_select(sid: str, body: dict):
     if not sc["analysis"]:
         raise HTTPException(409, "analyse the folder first")
     featured = body.get("featured")
-    people = selector.people_summary(sc["clusters"])
+    people = selector.people_summary(sc["clusters"], sc.get("roles"))
     if featured is None:
         featured = selector.default_featured(style, people)
     res = selector.choose(list(sc["analysis"].values()), style, body.get("options") or {}, int(body.get("count", 20)), featured)
@@ -601,7 +670,16 @@ def _selftest() -> int:
                                        profile={"name": "Ș Photography", "language": "ro"}, language="ro")
         ok = Path(out).read_bytes()[:5] == b"%PDF-"
     import numpy as np                                   # the face-identity models must be bundled and loadable too
+    ok = ok and smart.CONCEPTS.exists() and smart.concepts()["_M"].shape[1] == 512
     ok = ok and faceid.available() and faceid.fingerprints(np.zeros((240, 240, 3), dtype="uint8")) == []
+    if ok and os.environ.get("ALB_SELFTEST_DOWNLOAD"):   # CI: prove the smart model downloads and runs inside the frozen app
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as cfg:
+            os.environ["ALB_CONFIG"] = cfg
+            smart.download()
+            d = smart.describe(smart.embed(Image.new("RGB", (320, 240), (0, 0, 0))))
+            ok = smart.installed() and d["junk"] > 0.5
+            print("smart model:", "ok" if ok else "FAILED", d["junk"])
     print("selftest:", "ok" if ok else "FAILED")
     return 0 if ok else 1
 

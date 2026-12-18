@@ -51,7 +51,8 @@ jobs:
         run: |
           EXE=./engine-dist/albengine
           [ -f "$EXE.exe" ] && EXE="$EXE.exe"
-          "$EXE" --selftest          # bundled fonts + PDF writer (album info sheet) must work in the frozen build
+          # bundled fonts + PDF writer (album info sheet) + face-identity models, and the real smart model downloaded and run in the frozen build
+          ALB_SELFTEST_DOWNLOAD=1 "$EXE" --selftest
           ALB_CACHE="$RUNNER_TEMP/albcache" "$EXE" --port 8799 > engine.log 2>&1 &
           PID=$!
           for i in $(seq 1 90); do

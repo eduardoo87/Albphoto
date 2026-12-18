@@ -1,0 +1,220 @@
+"""The optional *smart model* (CLIP image encoder, 89 MB, MIT licence) that lets Auto selection understand what a photo
+shows: kiss, first dance, rings, cake, bouquet, décor, scenery - plus junk shots, a rough "looks good" score and which
+face belongs to the bride / groom.
+
+It is not bundled: the user downloads it once (Auto selection offers a button) and it then runs fully offline through
+OpenCV. The *text* side (what "a wedding cake" looks like to the model) is precomputed in models/clip_concepts.json by
+tools/make_concepts.py, so no text model or tokenizer ships. Everything degrades gracefully when it is not installed."""
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+import urllib.request
+from pathlib import Path
+from typing import Callable
+
+import cv2
+import numpy as np
+from PIL import Image
+
+from . import profile
+
+MODEL = {
+    "id": "clip-vit-base-patch32",
+    "file": "clip_vit_b32_vision_int8.onnx",
+    # pinned revision, so the checksum below always matches
+    "url": "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/6b7c523703ae26e39be4b03774966f8571c7f523/onnx/vision_model_quantized.onnx",
+    "sha256": "583fd1110a514667812fee7d684952aaf82a99b959760c8d7dca7e0ab9839299",
+    "bytes": 89117001,
+    "license": "MIT (OpenAI CLIP; ONNX export by Xenova)",
+}
+CONCEPTS = Path(__file__).parent / "models" / "clip_concepts.json"
+_MEAN = np.array([0.48145466, 0.4578275, 0.40821073], dtype="float32")
+_STD = np.array([0.26862954, 0.26130258, 0.27577711], dtype="float32")
+SCALE = 100.0                      # CLIP's learned temperature
+
+# moments worth keeping in a story (vs. plain people shots, scenery and objects)
+KEY_MOMENTS = {"kiss", "first_dance", "ceremony", "rings", "aisle", "cake", "toast", "confetti", "bouquet", "getting_ready", "couple"}
+DETAIL_LABELS = {"rings", "cake", "bouquet", "dress", "decor", "venue", "food", "scenery"}
+NOT_A_TAG = {"plain", "hands", "clothes", "animals", "sport", "street"}   # "decoy" labels that exist only so look-alikes do not win (a watch is not a ring)
+MIN_TAG_P = 0.40                   # a label is only trusted above this probability ...
+PLAIN_MARGIN = 1.3                 # ... and when it beats the generic "people" label by this factor
+
+_lock = threading.Lock()
+_net = None
+_concepts = None
+
+
+def models_dir() -> Path:
+    d = profile.config_dir() / "models"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def model_path() -> Path:
+    return models_dir() / MODEL["file"]
+
+
+def installed() -> bool:
+    p = model_path()
+    return p.exists() and p.stat().st_size == MODEL["bytes"] and CONCEPTS.exists()
+
+
+def status() -> dict:
+    return {"installed": installed(), "id": MODEL["id"], "mb": round(MODEL["bytes"] / 1e6), "license": MODEL["license"],
+            "path": str(model_path())}
+
+
+def remove() -> None:
+    global _net
+    with _lock:
+        _net = None
+    for p in (model_path(), model_path().with_suffix(".part")):
+        p.unlink(missing_ok=True)
+
+
+def download(progress: Callable[[int, int], None] | None = None, cancel: Callable[[], bool] | None = None,
+             url: str | None = None, expect: dict | None = None) -> Path:
+    """Downloads (resumable) to <config>/models, verifies SHA-256, then moves into place. Raises InterruptedError on cancel."""
+    spec = {**MODEL, **(expect or {})}
+    dest, part = model_path(), model_path().with_suffix(".part")
+    if installed():
+        return dest
+    have = part.stat().st_size if part.exists() else 0
+    if have > spec["bytes"]:
+        part.unlink()
+        have = 0
+    req = urllib.request.Request(url or spec["url"], headers={"User-Agent": "Albphoto", **({"Range": f"bytes={have}-"} if have else {})})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        if have and r.status != 206:                     # server ignored the Range header: start over
+            have = 0
+        with open(part, "ab" if have else "wb") as f:
+            while True:
+                if cancel and cancel():
+                    raise InterruptedError("cancelled")
+                chunk = r.read(1 << 20)
+                if not chunk:
+                    break
+                f.write(chunk)
+                have += len(chunk)
+                if progress:
+                    progress(have, spec["bytes"])
+    h = hashlib.sha256()
+    with open(part, "rb") as f:
+        for blk in iter(lambda: f.read(1 << 20), b""):
+            h.update(blk)
+    if h.hexdigest() != spec["sha256"]:
+        part.unlink(missing_ok=True)
+        raise ValueError("the downloaded file is damaged (checksum mismatch) - please try again")
+    part.replace(dest)
+    return dest
+
+
+def _get_net():
+    global _net
+    if _net is None:
+        _net = cv2.dnn.readNetFromONNX(str(model_path()))
+    return _net
+
+
+def concepts() -> dict:
+    global _concepts
+    if _concepts is None:
+        d = json.loads(CONCEPTS.read_text())
+        d["_M"] = np.array([m["emb"] for m in d["moment"]], dtype="float32")
+        d["_ids"] = [m["id"] for m in d["moment"]]
+        d["_junk"] = {k: np.array(v, dtype="float32") for k, v in d["junk"].items()}
+        d["_aes"] = {k: np.array(v, dtype="float32") for k, v in d["aesthetic"].items()}
+        d["_role"] = {k: np.array(v, dtype="float32") for k, v in d["role"].items()}
+        _concepts = d
+    return _concepts
+
+
+def embed(img: Image.Image) -> np.ndarray:
+    """512 numbers describing the picture (L2-normalised). Standard CLIP preprocessing: short side 224, centre crop."""
+    im = img.convert("RGB")
+    w, h = im.size
+    s = 224 / min(w, h)
+    im = im.resize((max(224, round(w * s)), max(224, round(h * s))), Image.BICUBIC)
+    w, h = im.size
+    l, t = (w - 224) // 2, (h - 224) // 2
+    a = (np.asarray(im.crop((l, t, l + 224, t + 224)), dtype="float32") / 255 - _MEAN) / _STD
+    with _lock:                                           # OpenCV nets are not thread-safe; inference itself is multi-threaded
+        net = _get_net()
+        net.setInput(a.transpose(2, 0, 1)[None].copy())
+        v = net.forward().astype("float32").ravel()
+    return v / (float(np.linalg.norm(v)) or 1.0)
+
+
+def embed_cached(pid: str, thumb: Path, cache_dir: Path) -> np.ndarray:
+    f = Path(cache_dir) / "clip" / f"{pid}.npy"
+    if f.exists():
+        try:
+            v = np.load(f).astype("float32")
+            if v.shape == (512,):
+                return v
+        except (OSError, ValueError):
+            pass
+    with Image.open(thumb) as im:
+        v = embed(im)
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f.stem + ".tmp.npy")
+        np.save(tmp, v.astype("float16"))
+        tmp.replace(f)
+    except OSError:
+        pass
+    return v
+
+
+def _sig(x: float) -> float:
+    return float(1 / (1 + np.exp(-x)))
+
+
+def describe(e: np.ndarray) -> dict:
+    """What the picture shows -> {top, top_p, moments{id: p}, junk 0..1, aesthetic 0..1}. `top` is None when nothing is clear."""
+    c = concepts()
+    s = SCALE * (c["_M"] @ e)
+    p = np.exp(s - s.max())
+    p /= p.sum()
+    ids = c["_ids"]
+    pm = {ids[i]: round(float(p[i]), 3) for i in range(len(ids))}
+    plain = pm.get("plain", 0.0)
+    order = sorted(((v, k) for k, v in pm.items()), reverse=True)
+    top, top_p = None, 0.0
+    if order and order[0][1] not in NOT_A_TAG and order[0][0] >= MIN_TAG_P and order[0][0] >= plain * PLAIN_MARGIN:
+        top_p, top = order[0]
+    good, bad = float((c["_junk"]["good"] @ e).max()), float((c["_junk"]["bad"] @ e).max())
+    ag, ab = float((c["_aes"]["good"] @ e).max()), float((c["_aes"]["bad"] @ e).max())
+    return {"top": top, "top_p": round(top_p, 3), "moments": pm, "junk": round(_sig(SCALE * (bad - good)), 3),
+            "aesthetic": round(_sig(60 * (ag - ab)), 3)}
+
+
+def role_scores(e: np.ndarray) -> dict:
+    """How much a body/face crop looks like a bride / groom / guest / child (cosine x 100, higher = more)."""
+    return {k: float((v @ e).max() * 100) for k, v in concepts()["_role"].items()}
+
+
+def pick_couple(people: list[dict]) -> dict:
+    """people: [{id, photos, scores: [role_scores per crop]}] (most photographed first) -> {bride: id|None, groom: id|None}.
+    The bride is the person who looks most like a bride *compared with looking like a guest*; the groom the same for 'groom'."""
+    best = {}
+    for p in people:
+        if not p.get("scores"):
+            continue
+        avg = {k: float(np.mean([s[k] for s in p["scores"]])) for k in p["scores"][0]}
+        p["_avg"] = avg
+    cand = [p for p in people if "_avg" in p]
+    out = {"bride": None, "groom": None}
+    if not cand:
+        return out
+    b = max(cand, key=lambda p: p["_avg"]["bride"] - max(p["_avg"]["guest"], p["_avg"]["groom"]))
+    if b["_avg"]["bride"] - max(b["_avg"]["guest"], b["_avg"]["groom"]) > 0.3:
+        out["bride"] = b["id"]
+    rest = [p for p in cand if p["id"] != out["bride"]]
+    if rest:
+        g = max(rest, key=lambda p: p["_avg"]["groom"] - max(p["_avg"]["guest"], p["_avg"]["bride"]))
+        if g["_avg"]["groom"] - max(g["_avg"]["guest"], g["_avg"]["bride"]) > 0.3:
+            out["groom"] = g["id"]
+    return out

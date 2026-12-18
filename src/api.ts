@@ -1,4 +1,4 @@
-import type { AutoResult, ScanResult, SelStyle, ColorProfile, ExportOptions, Issue, LayoutSuggestion, Page, PageOutput, Photo, Profile, Project, ProjectSummary, Settings, SizeDef, EventT } from './types';
+import type { AutoResult, SmartStatus, ScanResult, SelStyle, ColorProfile, ExportOptions, Issue, LayoutSuggestion, Page, PageOutput, Photo, Profile, Project, ProjectSummary, Settings, SizeDef, EventT } from './types';
 
 let base = 'http://127.0.0.1:8765';
 let token = '';
@@ -53,9 +53,12 @@ export const api = {
     req<{ suggestions: LayoutSuggestion[]; total: number }>('/api/page/suggest', { page, photos: subset(page, photos), limit, offset }),
   profile: () => req<Profile>('/api/profile'),
   saveProfile: (patch: Partial<Omit<Profile, 'logo'>> & { logo?: string; remove_logo?: boolean }) => req<Profile>('/api/profile', patch),
-  selectorStyles: () => req<{ styles: SelStyle[]; counts: number[]; people_ready: boolean }>('/api/selector/styles'),
+  selectorStyles: () => req<{ styles: SelStyle[]; counts: number[]; people_ready: boolean; smart: SmartStatus }>('/api/selector/styles'),
   selectorScan: (folder: string) => req<{ job: string; total: number }>('/api/selector/scan', { folder, recursive: true }),
-  selectorAnalyze: (scan: string) => req<{ job: string; total: number }>(`/api/selector/${scan}/analyze`, {}),
+  selectorAnalyze: (scan: string, smart: boolean) => req<{ job: string; total: number }>(`/api/selector/${scan}/analyze`, { smart }),
+  smartStatus: () => req<SmartStatus>('/api/smart/status'),
+  smartDownload: () => req<{ job: string; total: number }>('/api/smart/download', {}),
+  smartRemove: () => req<SmartStatus>('/api/smart/remove', {}),
   selectorSelect: (scan: string, body: { style: string; options: Record<string, boolean>; count: number; featured: string[] | null }) => req<AutoResult>(`/api/selector/${scan}/select`, body),
   colorProfiles: () => req<{ profiles: ColorProfile[]; default_cmyk: string | null }>('/api/color/profiles'),
   projects: () => req<{ dir: string; projects: ProjectSummary[] }>('/api/projects'),

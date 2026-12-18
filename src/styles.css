@@ -295,3 +295,7 @@ kbd { background: #252a35; border: 1px solid #343b4a; border-bottom-width: 2px; 
 .tg { font-style: normal; font-size: 9.5px; padding: 1px 5px; border-radius: 8px; background: rgba(8,10,14,.75); color: #cfd6e4; }
 .tg.featured { background: #1f7a4d; color: #fff; } .tg.group { background: #2d4a8a; } .tg.detail { background: #6b5518; } .tg.smile { background: #7a4a1f; }
 .autoside .big { position: sticky; bottom: 0; box-shadow: 0 -12px 12px #0f1218; }
+.smartbox { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #121721; font-size: 12.5px; line-height: 1.45; display: grid; gap: 6px; }
+.smartbox.on { border-color: #27533a; background: #101a15; }
+.smartbox button:not(.linklike) { justify-self: start; }
+.check.off { opacity: .5; }

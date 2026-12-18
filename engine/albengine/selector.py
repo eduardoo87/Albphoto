@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
-from . import analysis, faceid, timeline
+from . import analysis, faceid, smart, timeline
 from .metadata import read_metadata
 
 SIZES = {"t": 260, "p": 1800}          # t = grid / film-strip thumbnail, p = full-screen preview (long side, px)
@@ -72,6 +72,7 @@ def groups_by_day(items: list[dict]) -> list[dict]:
 COMMON = {
     "groups": "Include group photos",
     "details": "Include detail shots (photos without people: rings, flowers, décor, food, landscapes)",
+    "moments": "Include key moments (kiss, first dance, ceremony, rings, cake… – needs the smart model)",
     "featured": "Prioritise the chosen people",
     "smiles": "Prefer smiling, eyes-open moments",
     "skip_poor": "Skip blurry, eyes-closed and badly exposed shots",
@@ -85,28 +86,28 @@ STYLES: dict[str, dict] = {
         "labels": {**COMMON, "groups": "Include group photos (family, friends, wedding party)",
                    "details": "Include detail shots (rings, flowers, décor, cake – photos without people)",
                    "featured": "Prioritise the bride & groom"},
-        "defaults": {"groups": True, "details": True, "featured": True, "smiles": True, "skip_poor": True, "spread": True},
+        "defaults": {"groups": True, "details": True, "moments": True, "featured": True, "smiles": True, "skip_poor": True, "spread": True},
         "share": 0.55, "group_cap": 0.22, "detail_share": 0.16, "default_people": 2,
     },
     "event": {
         "label": "Party / event", "icon": "🎉", "people": "Guests of honour",
         "blurb": "Best moments of a party, birthday or family gathering, evenly through the evening.",
         "labels": {**COMMON, "featured": "Prioritise the guests of honour"},
-        "defaults": {"groups": True, "details": True, "featured": False, "smiles": True, "skip_poor": True, "spread": True},
+        "defaults": {"groups": True, "details": True, "moments": True, "featured": False, "smiles": True, "skip_poor": True, "spread": True},
         "share": 0.4, "group_cap": 0.3, "detail_share": 0.1, "default_people": 1,
     },
     "portraits": {
         "label": "Portraits of chosen people", "icon": "🧑", "people": "People to include",
         "blurb": "Only photos of the people you tick after the scan. Great for a family or a single person.",
         "labels": {**COMMON, "groups": "Include group photos that contain them", "details": "Include a few detail shots"},
-        "defaults": {"groups": True, "details": False, "featured": True, "smiles": True, "skip_poor": True, "spread": True},
+        "defaults": {"groups": True, "details": False, "moments": False, "featured": True, "smiles": True, "skip_poor": True, "spread": True},
         "share": 1.0, "group_cap": 0.3, "detail_share": 0.0, "default_people": 1, "only_featured": True,
     },
     "scenery": {
         "label": "Travel & scenery", "icon": "🏞️", "people": "People",
         "blurb": "Best-looking, varied shots over the trip: places first, people when they add to the story.",
         "labels": {**COMMON, "groups": "Include photos with several people", "details": "Prefer places and landscapes"},
-        "defaults": {"groups": True, "details": True, "featured": False, "smiles": False, "skip_poor": True, "spread": True},
+        "defaults": {"groups": True, "details": True, "moments": False, "featured": False, "smiles": False, "skip_poor": True, "spread": True},
         "share": 0.25, "group_cap": 0.15, "detail_share": 0.6, "default_people": 0,
     },
 }
@@ -127,6 +128,11 @@ def _significant(p: dict) -> int:
 
 
 def default_featured(style: str, people: list[dict]) -> list[str]:
+    """Wedding: the bride and groom when the smart model recognised them, otherwise the two most photographed people."""
+    if style == "wedding":
+        couple = [p["id"] for r in ("bride", "groom") for p in people if p.get("role") == r]
+        if couple:
+            return couple
     n = STYLES[style]["default_people"]
     return [p["id"] for p in people[:n]]
 
@@ -149,7 +155,8 @@ def choose(items: list[dict], style: str, options: dict, count: int, featured: l
         p["_feat"] = bool(feat & set(p.get("people", [])))
         if p.get("dup_group") is not None and not p.get("dup_best"):
             continue                                              # near-duplicate / burst: only the best frame competes
-        if opt["skip_poor"] and (p["blurry"] or p["exposure"] != "ok" or p["eyes_closed"] > 0):
+        sm = p.get("smart")
+        if opt["skip_poor"] and (p["blurry"] or p["exposure"] != "ok" or p["eyes_closed"] > 0 or (sm and sm["junk"] >= 0.85)):
             continue
         if st.get("only_featured") and feat and not p["_feat"]:
             continue
@@ -187,6 +194,9 @@ def choose(items: list[dict], style: str, options: dict, count: int, featured: l
             t.append("detail")
         if p.get("smile") and p["smile"] > 0.5 and p["_n"]:
             t.append("smile")
+        lab = (p.get("smart") or {}).get("top")
+        if lab:
+            t.append(lab)
         tags.append({"id": p["id"], "tags": t, "score": round(p.get("_score", p.get("quality", 0)), 3)})
     return {"selected": tags, "notes": notes, "pool": len(pool), "analysed": len(items)}
 
@@ -210,9 +220,15 @@ def _greedy(pool: list[dict], count: int, st: dict, opt: dict, feat: set[str]) -
         if p["_n"]:
             big = max(f["w"] * f["h"] for f in p["faces"])
             q += min(0.08, math.sqrt(big) * 0.25)                  # a subject you can actually see
+        sm = p.get("smart")
+        if sm:                                                     # what the smart model sees
+            q += 0.12 * (sm["aesthetic"] - 0.5) * 2 - 0.4 * sm["junk"]
+            if opt.get("moments") and sm["top"] in smart.KEY_MOMENTS:
+                q += 0.2 + 0.2 * sm["top_p"]
         base.append(q)
 
     have = {"featured": 0, "detail": 0, "group": 0}
+    labels: dict[str, int] = {}
     picked: list[int] = []
     free = set(range(len(pool)))
     while len(picked) < count and free:
@@ -236,6 +252,9 @@ def _greedy(pool: list[dict], count: int, st: dict, opt: dict, feat: set[str]) -
                 v += 0.3 * min(1.0, d / ideal)
                 if d < 15:
                     v -= 0.25
+            lab = (p.get("smart") or {}).get("top")
+            if lab and labels.get(lab):
+                v -= 0.12 * labels[lab]                            # variety: not five kisses
             if picked:
                 hd = min(analysis.hamming(hashes[i], hashes[j]) for j in picked)
                 if hd <= 10:
@@ -246,6 +265,9 @@ def _greedy(pool: list[dict], count: int, st: dict, opt: dict, feat: set[str]) -
         free.discard(best)
         p = pool[best]
         p["_score"] = best_v
+        lab = (p.get("smart") or {}).get("top")
+        if lab:
+            labels[lab] = labels.get(lab, 0) + 1
         if p["_cat"] in ("featured", "featured_group"):
             have["featured"] += 1
         if p["_cat"] == "detail":
@@ -255,8 +277,9 @@ def _greedy(pool: list[dict], count: int, st: dict, opt: dict, feat: set[str]) -
     return [pool[i] for i in picked]
 
 
-def people_summary(clusters: list[dict], limit: int = 10) -> list[dict]:
-    return [{"id": c["id"], "photos": len(c["photos"])} for c in clusters[:limit] if len(c["photos"]) >= 2]
+def people_summary(clusters: list[dict], roles: dict | None = None, limit: int = 10) -> list[dict]:
+    roles = roles or {}
+    return [{"id": c["id"], "photos": len(c["photos"]), "role": roles.get(c["id"])} for c in clusters[:limit] if len(c["photos"]) >= 2]
 
 
 def events_of(items: list[dict]) -> list[dict]:

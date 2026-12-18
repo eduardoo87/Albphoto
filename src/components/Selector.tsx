@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, selFace, selImg } from '../api';
-import type { AutoResult, ScanItem, ScanResult, SelStyle } from '../types';
+import type { AutoResult, ScanItem, ScanResult, SelStyle, SmartStatus } from '../types';
 
 type Poll = <R,>(id: string, label: string, unit?: string) => Promise<{ status: string; result: R; errors: any[]; took: number }>;
 interface Props {
@@ -271,6 +271,9 @@ function AutoPanel({ scan, poll, onCancelJob: _c, announce, notify, onBack, onFi
 }) {
   const [styles, setStyles] = useState<SelStyle[]>([]);
   const [peopleReady, setPeopleReady] = useState(true);
+  const [smart, setSmart] = useState<SmartStatus | null>(null);
+  const [useSmart, setUseSmart] = useState(true);
+  const [smartUsed, setSmartUsed] = useState(false);
   const [style, setStyle] = useState('wedding');
   const [opts, setOpts] = useState<Record<string, boolean>>({});
   const [count, setCount] = useState(20);
@@ -280,7 +283,7 @@ function AutoPanel({ scan, poll, onCancelJob: _c, announce, notify, onBack, onFi
   const [busy, setBusy] = useState(false);
   const st = styles.find((s) => s.id === style);
 
-  useEffect(() => { api.selectorStyles().then((r) => { setStyles(r.styles); setPeopleReady(r.people_ready); const s = r.styles.find((x) => x.id === 'wedding') ?? r.styles[0]; setStyle(s.id); setOpts(Object.fromEntries(s.options.map((o) => [o.key, o.default]))); }).catch((e) => notify(String(e.message ?? e), 'error')); }, [notify]);
+  useEffect(() => { api.selectorStyles().then((r) => { setStyles(r.styles); setPeopleReady(r.people_ready); setSmart(r.smart); const s = r.styles.find((x) => x.id === 'wedding') ?? r.styles[0]; setStyle(s.id); setOpts(Object.fromEntries(s.options.map((o) => [o.key, o.default]))); }).catch((e) => notify(String(e.message ?? e), 'error')); }, [notify]);
   const pickStyle = (s: SelStyle) => { setStyle(s.id); setOpts(Object.fromEntries(s.options.map((o) => [o.key, o.default]))); setFeatured(null); };
 
   const select = useCallback(async (feat: string[] | null) => {
@@ -296,15 +299,27 @@ function AutoPanel({ scan, poll, onCancelJob: _c, announce, notify, onBack, onFi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, style, opts, count, featured]);
 
+  const downloadSmart = async () => {
+    setBusy(true);
+    try {
+      const r = await api.smartDownload();
+      const j = await poll(r.job, 'Downloading the smart model (one time)…', 'MB');
+      if (j.status === 'done') { setSmart(await api.smartStatus()); setUseSmart(true); notify('Smart model installed – it works offline from now on.'); }
+      else if (j.status === 'cancelled') notify('Download cancelled – you can resume it later.');
+      else notify(`Download failed: ${j.errors?.[0]?.error ?? 'unknown error'}. Check your internet connection and try again.`, 'error');
+    } catch (e: any) { notify(`Download failed: ${e.message ?? e}`, 'error'); } finally { setBusy(false); }
+  };
+  const removeSmart = async () => { if (window.confirm('Remove the smart model from this computer? You can download it again later.')) setSmart(await api.smartRemove()); };
+
   const start = async () => {
     setBusy(true);
     try {
-      const r = await api.selectorAnalyze(scan.scan_id);
-      const j = await poll<{ analysed: number }>(r.job, 'Auto selection – analysing photos…', 'photos');
+      const r = await api.selectorAnalyze(scan.scan_id, !!smart?.installed && useSmart);
+      const j = await poll<{ analysed: number; smart: boolean }>(r.job, 'Auto selection – analysing photos…', 'photos');
       if (j.status === 'cancelled') { notify('Auto selection cancelled.'); return; }
       if (j.status !== 'done') { notify('Auto selection failed.', 'error'); return; }
       announce('Albphoto: auto selection ready', `${j.result.analysed} photos analysed – your picks are ready to review.`, j.took);
-      setFeatured(null); setPhase('result');
+      setSmartUsed(!!j.result.smart); setFeatured(null); setPhase('result');
     } catch (e: any) { notify(`Auto selection failed: ${e.message ?? e}`, 'error'); } finally { setBusy(false); }
   };
 
@@ -330,7 +345,23 @@ function AutoPanel({ scan, poll, onCancelJob: _c, announce, notify, onBack, onFi
           <div className="warnbox">
             <b>⏳ Auto selection takes a while</b>
             <p>Albphoto has to look at <b>every photo in the folder</b>: sharpness, exposure, eyes closed, faces, who is who, near-duplicates. That is heavy work for the computer – plan on <b>a few minutes per 1,000 photos</b> (more on an older computer), and <b>15 minutes or more</b> for a big wedding with several thousand. A live time estimate is shown while it runs.</p>
+            <p>The smart model makes each photo take a little longer, in return for better picks.</p>
             <p>You can cancel at any time, keep using other apps, and Albphoto will notify you when it is done. Photos are remembered, so asking again – or importing the picks afterwards – is quick. For a fast pass, use Manual instead.</p>
+          </div>
+
+          <div className={`smartbox ${smart?.installed ? 'on' : ''}`}>
+            {smart?.installed ? (
+              <>
+                <label className="check"><input type="checkbox" checked={useSmart} disabled={busy || phase === 'result'} onChange={(e) => setUseSmart(e.target.checked)} /><b>🧠 Use the smart model</b></label>
+                <div className="dim">Tries to understand what is in each photo (kiss, first dance, rings, cake, décor…), skips junk shots, and guesses bride and groom. Installed – works offline. <button className="linklike" onClick={removeSmart} disabled={busy}>Remove</button></div>
+              </>
+            ) : (
+              <>
+                <b>🧠 Smart model <span className="dim">(optional)</span></b>
+                <div className="dim">Without it Albphoto judges photos by sharpness, faces and timing only. The smart model (about {smart?.mb ?? 89} MB, one-time download, then fully offline) also tries to recognise kisses, first dance, rings, cake and décor, drops junk shots and guesses who the bride and groom are (it is a guess – you can always correct it).</div>
+                <button onClick={downloadSmart} disabled={busy || !smart}>Download smart model ({smart?.mb ?? 89} MB)</button>
+              </>
+            )}
           </div>
 
           <h3>Style</h3>
@@ -345,7 +376,7 @@ function AutoPanel({ scan, poll, onCancelJob: _c, announce, notify, onBack, onFi
           <h3>Options</h3>
           <div className="autoopts">
             {st?.options.map((o) => (
-              <label key={o.key} className="check"><input type="checkbox" checked={!!opts[o.key]} onChange={(e) => setOpts({ ...opts, [o.key]: e.target.checked })} />{o.label}</label>
+              <label key={o.key} className={`check ${o.key === 'moments' && !(smart?.installed && (useSmart || phase === 'result')) ? 'off' : ''}`}><input type="checkbox" disabled={o.key === 'moments' && !(smart?.installed && (useSmart || phase === 'result'))} checked={!!opts[o.key]} onChange={(e) => setOpts({ ...opts, [o.key]: e.target.checked })} />{o.label}</label>
             ))}
           </div>
 
@@ -373,13 +404,13 @@ function AutoPanel({ scan, poll, onCancelJob: _c, announce, notify, onBack, onFi
                         const on = (featured ?? res.featured).includes(p.id);
                         return (
                           <button key={p.id} className={`face ${on ? 'on' : ''}`} onClick={() => togglePerson(p.id)} title={`${p.photos} photos`}>
-                            <img src={selFace(scan.scan_id, p.id)} alt="" /><span>{p.photos} photos</span>{on && <i>✓</i>}
+                            <img src={selFace(scan.scan_id, p.id)} alt="" /><span>{p.role ? (p.role === 'bride' ? 'Bride?' : 'Groom?') : `${p.photos} photos`}</span>{on && <i>✓</i>}
                           </button>
                         );
                       })}
                     </div>
                   )}
-                  {style === 'wedding' && <div className="dim small">Albphoto assumes the bride and groom are the two most photographed people. Untick or tick faces if it guessed differently.</div>}
+                  {style === 'wedding' && <div className="dim small">{res.people.some((p) => p.role) ? 'The smart model picked the bride and groom from their clothes – a guess, so check the faces and tap to change.' : smartUsed ? 'Could not tell who is the bride and groom, so the two most photographed people are used. Tap faces to change.' : 'Albphoto assumes the bride and groom are the two most photographed people. Tap faces to change (the smart model can also try to recognise them from their clothes).'}</div>}
                 </div>
               )}
               <div className="autosummary"><b>{ids.length}</b> photos picked from {res.pool} good candidates ({res.analysed} analysed)
