@@ -161,7 +161,7 @@ def test_size_groups_and_ranges():
 
 
 def _pdf_text(path):
-    return subprocess.run(["pdftotext", "-layout", str(path), "-"], capture_output=True, encoding="utf-8", errors="replace").stdout
+    return subprocess.run(["pdftotext", "-enc", "UTF-8", "-layout", str(path), "-"], capture_output=True, encoding="utf-8", errors="replace").stdout
 
 
 def _count_pages(path):
