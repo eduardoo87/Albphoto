@@ -10,5 +10,6 @@ __pycache__/
 *.albphoto.bak
 engine-dist/
 engine-dist-tmp/
-build/
+build/pyi/
+build/*.spec
 engine/tests/face_sample.jpg

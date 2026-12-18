@@ -11,9 +11,11 @@
     "build:web": "vite build",
     "build:engine": "node scripts/build-engine.cjs",
     "start": "npm run build:web && electron .",
-    "dist": "npm run build:web && npm run build:engine && electron-builder",
+    "dist": "npm run build:web && npm run build:engine && electron-builder --publish never",
     "typecheck": "tsc --noEmit",
-    "test:engine": "cd engine && ../.venv/bin/python -m pytest -q tests"
+    "test:engine": "cd engine && ../.venv/bin/python -m pytest -q tests",
+    "dist:mac": "npm run build:web && npm run build:engine && electron-builder --mac --publish never",
+    "dist:win": "npm run build:web && npm run build:engine && electron-builder --win --publish never"
   },
   "dependencies": {
     "react": "^18.3.1",
@@ -50,17 +52,33 @@
       "category": "public.app-category.photography",
       "target": [
         "dmg"
-      ]
+      ],
+      "icon": "build/icon.png",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false
     },
     "win": {
       "target": [
         "nsis"
-      ]
+      ],
+      "icon": "build/icon.png"
     },
     "directories": {
-      "output": "release"
+      "output": "release",
+      "buildResources": "build"
     },
-    "copyright": "Copyright \u00a9 2026 Eduard Stefan"
+    "copyright": "Copyright \u00a9 2026 Eduard Stefan",
+    "afterPack": "scripts/adhoc-sign.cjs",
+    "dmg": {
+      "title": "Albphoto ${version}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "license": "LICENSE"
+    },
+    "artifactName": "Albphoto-${version}-${os}-${arch}.${ext}"
   },
   "author": "Eduard Stefan",
   "license": "SEE LICENSE IN LICENSE"
