@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 
-from . import __version__, analysis, arrange, color, faceid, faces, infosheet, layout, profile, projects, render, safety, selector, sizes, smart, suggest
+from . import __version__, analysis, arrange, color, faceid, faces, infosheet, layout, profile, projects, render, safety, selector, shotlist, sizes, smart, suggest
 
 CACHE_DIR = Path(os.environ.get("ALB_CACHE", Path.home() / ".albphoto-cache"))
 TOKEN = os.environ.get("ALB_TOKEN", "")
@@ -149,18 +149,21 @@ def smart_status():
 
 
 @app.post("/api/smart/download")
-def smart_download():
-    """One-time download of the CLIP image model (~90 MB) into the app's config folder. Resumable, cancellable, checksum-verified."""
-    if smart.installed():
+def smart_download(body: dict | None = None):
+    """Downloads what is missing of the smart model (image half ~89 MB, text half ~64 MB). Resumable, cancellable, checksum-verified.
+    body: {text: bool = true} - pass false to fetch only the image half."""
+    want_text = (body or {}).get("text", True)
+    todo = smart.missing_parts(want_text)
+    if not todo:
         raise HTTPException(409, "already installed")
-    total_mb = -(-smart.MODEL["bytes"] // 1_000_000)
+    total_mb = -(-sum(sp["bytes"] for _, sp in todo) // 1_000_000)
     job = _job("smart-download", total_mb)
     job.update({"cancel": False, "current": ["smart model (CLIP, MIT licence)"]})
 
     def run():
         try:
             smart.download(progress=lambda have, tot: job.__setitem__("done", min(total_mb, have // 1_000_000)),
-                           cancel=lambda: job["cancel"])
+                           cancel=lambda: job["cancel"], text=want_text)
             job["done"] = total_mb
             job["status"] = "done"
         except InterruptedError:
@@ -175,8 +178,8 @@ def smart_download():
 
 
 @app.post("/api/smart/remove")
-def smart_remove():
-    smart.remove()
+def smart_remove(body: dict | None = None):
+    smart.remove(text_only=bool((body or {}).get("text_only")))
     return smart.status()
 
 
@@ -239,6 +242,13 @@ def selector_scan(body: dict):
 
     threading.Thread(target=run, daemon=True, name="scan").start()
     return {"job": job["id"], "total": len(files)}
+
+
+@app.post("/api/selector/shotlist/parse")
+def selector_shotlist_parse(body: dict):
+    """body: {text}. Turns typed / pasted bullets or a sentence into shot-list rows; also returns the one-click presets."""
+    return {"rows": shotlist.parse(body.get("text", "")), "presets": shotlist.presets_public(),
+            "smart": smart.installed(), "text_ready": smart.text_installed()}
 
 
 @app.get("/api/selector/{sid}/img/{pid}/{kind}.jpg")
@@ -322,6 +332,7 @@ def selector_analyze(sid: str, body: dict):
             fu.result()
         if not job["cancel"]:
             job["current"] = ["working out who is who…"]
+            sc["emb"] = embs
             _build_people(sc, sid, prints, use_smart)
         job["result"] = {"analysed": len(sc["analysis"]), "people": selector.people_summary(sc["clusters"], sc.get("roles")),
                          "people_ready": use_ids, "smart": use_smart}
@@ -403,7 +414,13 @@ def selector_select(sid: str, body: dict):
     people = selector.people_summary(sc["clusters"], sc.get("roles"))
     if featured is None:
         featured = selector.default_featured(style, people)
-    res = selector.choose(list(sc["analysis"].values()), style, body.get("options") or {}, int(body.get("count", 20)), featured)
+    rows = [r for r in (body.get("shotlist") or []) if isinstance(r, dict) and r.get("text")]
+    if rows:
+        opts = {**selector.STYLES[style]["defaults"], **(body.get("options") or {})}
+        res = shotlist.choose(list(sc["analysis"].values()), rows, int(body.get("count", 20)), opts, featured, sc.get("roles") or {}, sc.get("emb"))
+        res["analysed"] = len(sc["analysis"])
+    else:
+        res = selector.choose(list(sc["analysis"].values()), style, body.get("options") or {}, int(body.get("count", 20)), featured)
     res.update({"featured": featured, "people": people})
     return res
 
@@ -678,7 +695,8 @@ def _selftest() -> int:
             os.environ["ALB_CONFIG"] = cfg
             smart.download()
             d = smart.describe(smart.embed(Image.new("RGB", (320, 240), (0, 0, 0))))
-            ok = smart.installed() and d["junk"] > 0.5
+            t = smart.text_embed("a bride and groom dancing")                 # the text half + the bundled tokenizer
+            ok = smart.text_installed() and d["junk"] > 0.5 and t.shape == (512,)
             print("smart model:", "ok" if ok else "FAILED", d["junk"])
     print("selftest:", "ok" if ok else "FAILED")
     return 0 if ok else 1

@@ -20,13 +20,22 @@ from PIL import Image
 
 from . import profile
 
-MODEL = {
+_REV = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/6b7c523703ae26e39be4b03774966f8571c7f523/onnx/"
+MODEL = {                           # the image half: what is in each photo
     "id": "clip-vit-base-patch32",
     "file": "clip_vit_b32_vision_int8.onnx",
     # pinned revision, so the checksum below always matches
-    "url": "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/6b7c523703ae26e39be4b03774966f8571c7f523/onnx/vision_model_quantized.onnx",
+    "url": _REV + "vision_model_quantized.onnx",
     "sha256": "583fd1110a514667812fee7d684952aaf82a99b959760c8d7dca7e0ab9839299",
     "bytes": 89117001,
+    "license": "MIT (OpenAI CLIP; ONNX export by Xenova)",
+}
+TEXT_MODEL = {                      # the text half: understands what the user types in a shot list
+    "id": "clip-vit-base-patch32-text",
+    "file": "clip_vit_b32_text_int8.onnx",
+    "url": _REV + "text_model_quantized.onnx",
+    "sha256": "73baab855d406190da9faa498cfedf65f15cf309f4cc7385b7b032e6d08e5c3a",
+    "bytes": 64504507,
     "license": "MIT (OpenAI CLIP; ONNX export by Xenova)",
 }
 CONCEPTS = Path(__file__).parent / "models" / "clip_concepts.json"
@@ -43,6 +52,8 @@ PLAIN_MARGIN = 1.3                 # ... and when it beats the generic "people" 
 
 _lock = threading.Lock()
 _net = None
+_tnet = None
+_tvec: dict[str, np.ndarray] = {}
 _concepts = None
 
 
@@ -56,36 +67,64 @@ def model_path() -> Path:
     return models_dir() / MODEL["file"]
 
 
+def text_path() -> Path:
+    return models_dir() / TEXT_MODEL["file"]
+
+
+def _ok(p: Path, spec: dict) -> bool:
+    return p.exists() and p.stat().st_size == spec["bytes"]
+
+
 def installed() -> bool:
-    p = model_path()
-    return p.exists() and p.stat().st_size == MODEL["bytes"] and CONCEPTS.exists()
+    return _ok(model_path(), MODEL) and CONCEPTS.exists()
+
+
+def text_installed() -> bool:
+    return installed() and _ok(text_path(), TEXT_MODEL)
 
 
 def status() -> dict:
-    return {"installed": installed(), "id": MODEL["id"], "mb": round(MODEL["bytes"] / 1e6), "license": MODEL["license"],
-            "path": str(model_path())}
+    return {"installed": installed(), "text_installed": text_installed(), "id": MODEL["id"], "mb": round(MODEL["bytes"] / 1e6),
+            "text_mb": round(TEXT_MODEL["bytes"] / 1e6), "license": MODEL["license"], "path": str(model_path())}
 
 
-def remove() -> None:
-    global _net
+def missing_parts(text: bool = True) -> list[tuple[str, dict]]:
+    """The pieces still to download, as [(kind, spec)]. `text=False` skips the text half."""
+    parts = [("vision", MODEL), ("text", TEXT_MODEL)] if text else [("vision", MODEL)]
+    return [(k, sp) for k, sp in parts if not _ok(model_path() if k == "vision" else text_path(), sp)]
+
+
+def remove(text_only: bool = False) -> None:
+    global _net, _tnet, _tvec
     with _lock:
-        _net = None
-    for p in (model_path(), model_path().with_suffix(".part")):
+        _net, _tnet, _tvec = (_net if text_only else None), None, {}
+    files = [text_path()] if text_only else [model_path(), text_path()]
+    for p in files:
         p.unlink(missing_ok=True)
+        p.with_suffix(".part").unlink(missing_ok=True)
 
 
 def download(progress: Callable[[int, int], None] | None = None, cancel: Callable[[], bool] | None = None,
-             url: str | None = None, expect: dict | None = None) -> Path:
-    """Downloads (resumable) to <config>/models, verifies SHA-256, then moves into place. Raises InterruptedError on cancel."""
-    spec = {**MODEL, **(expect or {})}
-    dest, part = model_path(), model_path().with_suffix(".part")
-    if installed():
-        return dest
+             text: bool = True) -> list[Path]:
+    """Downloads whatever is missing (resumable) to <config>/models, verifies each SHA-256, then moves it into place.
+    progress(done_bytes, total_bytes) covers all pieces together. Raises InterruptedError on cancel."""
+    todo = missing_parts(text)
+    total = sum(sp["bytes"] for _, sp in todo)
+    base, out = 0, []
+    for kind, spec in todo:
+        dest = model_path() if kind == "vision" else text_path()
+        out.append(_fetch(spec, dest, (lambda have, b=base: progress(b + have, total)) if progress else None, cancel))
+        base += spec["bytes"]
+    return out
+
+
+def _fetch(spec: dict, dest: Path, progress, cancel) -> Path:
+    part = dest.with_suffix(".part")
     have = part.stat().st_size if part.exists() else 0
     if have > spec["bytes"]:
         part.unlink()
         have = 0
-    req = urllib.request.Request(url or spec["url"], headers={"User-Agent": "Albphoto", **({"Range": f"bytes={have}-"} if have else {})})
+    req = urllib.request.Request(spec["url"], headers={"User-Agent": "Albphoto", **({"Range": f"bytes={have}-"} if have else {})})
     with urllib.request.urlopen(req, timeout=60) as r:
         if have and r.status != 206:                     # server ignored the Range header: start over
             have = 0
@@ -99,7 +138,7 @@ def download(progress: Callable[[int, int], None] | None = None, cancel: Callabl
                 f.write(chunk)
                 have += len(chunk)
                 if progress:
-                    progress(have, spec["bytes"])
+                    progress(have)
     h = hashlib.sha256()
     with open(part, "rb") as f:
         for blk in iter(lambda: f.read(1 << 20), b""):
@@ -232,3 +271,24 @@ def pick_couple(people: list[dict]) -> dict:
         if g["_avg"]["groom"] - max(g["_avg"]["guest"], g["_avg"]["bride"]) > 0.3:
             out["groom"] = g["id"]
     return out
+
+
+def text_embed(text: str) -> np.ndarray:
+    """512 numbers describing what a sentence asks for, in the same space as photo embeddings (needs the text half)."""
+    global _tnet
+    key = " ".join(text.lower().split())
+    if key in _tvec:
+        return _tvec[key]
+    from . import cliptok
+    ids = np.array([cliptok.encode(key)], dtype=np.int64)
+    with _lock:
+        if _tnet is None:
+            import onnxruntime as ort
+
+            so = ort.SessionOptions()
+            so.log_severity_level = 3
+            _tnet = ort.InferenceSession(str(text_path()), so, providers=["CPUExecutionProvider"])
+        v = _tnet.run(None, {"input_ids": ids})[0][0].astype("float32")
+    v = v / (float(np.linalg.norm(v)) or 1.0)
+    _tvec[key] = v
+    return v

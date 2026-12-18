@@ -1,4 +1,4 @@
-import type { AutoResult, SmartStatus, ScanResult, SelStyle, ColorProfile, ExportOptions, Issue, LayoutSuggestion, Page, PageOutput, Photo, Profile, Project, ProjectSummary, Settings, SizeDef, EventT } from './types';
+import type { ShotRow, AutoResult, SmartStatus, ScanResult, SelStyle, ColorProfile, ExportOptions, Issue, LayoutSuggestion, Page, PageOutput, Photo, Profile, Project, ProjectSummary, Settings, SizeDef, EventT } from './types';
 
 let base = 'http://127.0.0.1:8765';
 let token = '';
@@ -57,9 +57,10 @@ export const api = {
   selectorScan: (folder: string) => req<{ job: string; total: number }>('/api/selector/scan', { folder, recursive: true }),
   selectorAnalyze: (scan: string, smart: boolean) => req<{ job: string; total: number }>(`/api/selector/${scan}/analyze`, { smart }),
   smartStatus: () => req<SmartStatus>('/api/smart/status'),
-  smartDownload: () => req<{ job: string; total: number }>('/api/smart/download', {}),
+  smartDownload: (text = true) => req<{ job: string; total: number }>('/api/smart/download', { text }),
+  parseShotlist: (text: string) => req<{ rows: ShotRow[]; presets: { preset: string; text: string }[]; smart: boolean; text_ready: boolean }>('/api/selector/shotlist/parse', { text }),
   smartRemove: () => req<SmartStatus>('/api/smart/remove', {}),
-  selectorSelect: (scan: string, body: { style: string; options: Record<string, boolean>; count: number; featured: string[] | null }) => req<AutoResult>(`/api/selector/${scan}/select`, body),
+  selectorSelect: (scan: string, body: { style: string; options: Record<string, boolean>; count: number; featured: string[] | null; shotlist?: ShotRow[] }) => req<AutoResult>(`/api/selector/${scan}/select`, body),
   colorProfiles: () => req<{ profiles: ColorProfile[]; default_cmyk: string | null }>('/api/color/profiles'),
   projects: () => req<{ dir: string; projects: ProjectSummary[] }>('/api/projects'),
   newProject: (name: string) => req<{ path: string; project: Project }>('/api/projects/new', { name }),

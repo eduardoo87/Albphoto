@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, selFace, selImg } from '../api';
-import type { AutoResult, ScanItem, ScanResult, SelStyle, SmartStatus } from '../types';
+import type { AutoResult, ScanItem, ScanResult, SelStyle, ShotRow, SmartStatus } from '../types';
 
 type Poll = <R,>(id: string, label: string, unit?: string) => Promise<{ status: string; result: R; errors: any[]; took: number }>;
 interface Props {
@@ -281,15 +281,18 @@ function AutoPanel({ scan, poll, onCancelJob: _c, announce, notify, onBack, onFi
   const [res, setRes] = useState<AutoResult | null>(null);
   const [featured, setFeatured] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [rows, setRows] = useState<ShotRow[]>([]);
+  const [listText, setListText] = useState('');
+  const [presets, setPresets] = useState<{ preset: string; text: string }[]>([]);
   const st = styles.find((s) => s.id === style);
 
-  useEffect(() => { api.selectorStyles().then((r) => { setStyles(r.styles); setPeopleReady(r.people_ready); setSmart(r.smart); const s = r.styles.find((x) => x.id === 'wedding') ?? r.styles[0]; setStyle(s.id); setOpts(Object.fromEntries(s.options.map((o) => [o.key, o.default]))); }).catch((e) => notify(String(e.message ?? e), 'error')); }, [notify]);
+  useEffect(() => { api.selectorStyles().then((r) => { setStyles(r.styles); setPeopleReady(r.people_ready); setSmart(r.smart); const s = r.styles.find((x) => x.id === 'wedding') ?? r.styles[0]; setStyle(s.id); setOpts(Object.fromEntries(s.options.map((o) => [o.key, o.default]))); }).catch((e) => notify(String(e.message ?? e), 'error')); api.parseShotlist('').then((r) => setPresets(r.presets)).catch(() => {}); }, [notify]);
   const pickStyle = (s: SelStyle) => { setStyle(s.id); setOpts(Object.fromEntries(s.options.map((o) => [o.key, o.default]))); setFeatured(null); };
 
   const select = useCallback(async (feat: string[] | null) => {
-    try { const r = await api.selectorSelect(scan.scan_id, { style, options: opts, count, featured: feat }); setRes(r); if (feat === null) setFeatured(r.featured); }
+    try { const r = await api.selectorSelect(scan.scan_id, { style, options: opts, count, featured: feat, shotlist: rows }); setRes(r); if (feat === null) setFeatured(r.featured); }
     catch (e: any) { notify(`Selection failed: ${e.message ?? e}`, 'error'); }
-  }, [scan.scan_id, style, opts, count, notify]);
+  }, [scan.scan_id, style, opts, count, rows, notify]);
 
   // after the long analysis, changing options / count / people re-picks instantly
   useEffect(() => {
@@ -297,12 +300,29 @@ function AutoPanel({ scan, poll, onCancelJob: _c, announce, notify, onBack, onFi
     const t = setTimeout(() => { select(featured); }, 150);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, style, opts, count, featured]);
+  }, [phase, style, opts, count, featured, rows]);
+
+  const addRows = async (text: string) => {
+    if (!text.trim()) return;
+    if (text === listText) setListText('');               // clear at once, so typing the next line is never wiped by the reply
+    try {
+      const r = await api.parseShotlist(text);
+      if (!r.rows.length) { notify('Could not find anything to add in that text.', 'error'); if (text === listText) setListText(text); return; }
+      setRows((cur) => {
+        const have = new Set(cur.map((x) => x.text.toLowerCase()));
+        const add = r.rows.filter((x) => !have.has(x.text.toLowerCase())).map((x, i) => ({ ...x, id: `u${Date.now()}${i}` }));
+        return [...cur, ...add];
+      });
+    } catch (e: any) { notify(`Could not read the list: ${e.message ?? e}`, 'error'); }
+  };
+  const setWeight = (id: string, d: number) => setRows((cur) => cur.map((r) => (r.id === id ? { ...r, weight: Math.max(1, Math.min(5, r.weight + d)) } : r)));
+  const hasFree = rows.some((r) => !r.preset);
+  const listOn = rows.length > 0;
 
   const downloadSmart = async () => {
     setBusy(true);
     try {
-      const r = await api.smartDownload();
+      const r = await api.smartDownload(true);
       const j = await poll(r.job, 'Downloading the smart model (one time)…', 'MB');
       if (j.status === 'done') { setSmart(await api.smartStatus()); setUseSmart(true); notify('Smart model installed – it works offline from now on.'); }
       else if (j.status === 'cancelled') notify('Download cancelled – you can resume it later.');
@@ -354,14 +374,40 @@ function AutoPanel({ scan, poll, onCancelJob: _c, announce, notify, onBack, onFi
               <>
                 <label className="check"><input type="checkbox" checked={useSmart} disabled={busy || phase === 'result'} onChange={(e) => setUseSmart(e.target.checked)} /><b>🧠 Use the smart model</b></label>
                 <div className="dim">Tries to understand what is in each photo (kiss, first dance, rings, cake, décor…), skips junk shots, and guesses bride and groom. Installed – works offline. <button className="linklike" onClick={removeSmart} disabled={busy}>Remove</button></div>
+                {!smart.text_installed && <div className="dim">To also use <b>your own words</b> in the shot list (anything beyond the ready-made shot types) add the text part: <button onClick={downloadSmart} disabled={busy}>Add text understanding ({smart.text_mb} MB)</button></div>}
               </>
             ) : (
               <>
                 <b>🧠 Smart model <span className="dim">(optional)</span></b>
-                <div className="dim">Without it Albphoto judges photos by sharpness, faces and timing only. The smart model (about {smart?.mb ?? 89} MB, one-time download, then fully offline) also tries to recognise kisses, first dance, rings, cake and décor, drops junk shots and guesses who the bride and groom are (it is a guess – you can always correct it).</div>
-                <button onClick={downloadSmart} disabled={busy || !smart}>Download smart model ({smart?.mb ?? 89} MB)</button>
+                <div className="dim">Without it Albphoto judges photos by sharpness, faces and timing only. The smart model (about {(smart?.mb ?? 89) + (smart?.text_mb ?? 65)} MB, one-time download, then fully offline) also tries to recognise kisses, first dance, rings, cake and décor, drops junk shots and guesses who the bride and groom are (it is a guess – you can always correct it).</div>
+                <button onClick={downloadSmart} disabled={busy || !smart}>Download smart model ({(smart?.mb ?? 89) + (smart?.text_mb ?? 65)} MB)</button>
               </>
             )}
+          </div>
+
+          <h3>Shot list <span className="dim">(optional)</span></h3>
+          <div className="shotbox">
+            <textarea value={listText} placeholder={'Say what you want in the album – one per line or in a sentence, e.g.\n• bride preparations\n• close-ups\n• portraits\n• groups\n• dancing pictures of the groom and bride'}
+              onChange={(e) => setListText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); addRows(listText); } }} rows={4} disabled={busy} />
+            <div className="shotadd"><button onClick={() => addRows(listText)} disabled={busy || !listText.trim()}>Add to list</button><span className="dim">or tap to add:</span></div>
+            <div className="chips">{presets.map((p) => <button key={p.preset} className="chip" onClick={() => addRows(p.text)} disabled={busy}>+ {p.text}</button>)}</div>
+            {listOn && (
+              <ul className="shotrows">
+                {rows.map((r) => {
+                  const rr = res?.rows?.find((x) => x.id === r.id);
+                  return (
+                    <li key={r.id}>
+                      <span className="shotname">{r.text}{!r.preset && <i className="tg" title="Matched by the smart model's text part">your words</i>}</span>
+                      <span className="shotw"><button className="small" onClick={() => setWeight(r.id, -1)} disabled={r.weight <= 1} aria-label="Fewer">−</button><b>×{r.weight}</b><button className="small" onClick={() => setWeight(r.id, 1)} disabled={r.weight >= 5} aria-label="More">+</button></span>
+                      <button className="small" onClick={() => setRows((cur) => cur.filter((x) => x.id !== r.id))} aria-label="Remove">✕</button>
+                      {rr && <span className={`shotgot ${rr.got < rr.wanted ? 'warn' : ''}`}>{rr.got} picked{rr.got < rr.wanted || rr.got > rr.wanted ? ` (asked ${rr.wanted})` : ''}{rr.note ? ` – ${rr.note}` : ''}</span>}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {hasFree && !smart?.text_installed && <div className="warnline">Lines in your own words need the smart model's text part (see above). Ready-made shot types work without it.</div>}
+            {listOn && <div className="dim">With a shot list, the picks are shared between the lines (use ×2, ×3 for more of one). The style options below for groups, details and key moments are replaced by the list.</div>}
           </div>
 
           <h3>Style</h3>
@@ -376,7 +422,7 @@ function AutoPanel({ scan, poll, onCancelJob: _c, announce, notify, onBack, onFi
           <h3>Options</h3>
           <div className="autoopts">
             {st?.options.map((o) => (
-              <label key={o.key} className={`check ${o.key === 'moments' && !(smart?.installed && (useSmart || phase === 'result')) ? 'off' : ''}`}><input type="checkbox" disabled={o.key === 'moments' && !(smart?.installed && (useSmart || phase === 'result'))} checked={!!opts[o.key]} onChange={(e) => setOpts({ ...opts, [o.key]: e.target.checked })} />{o.label}</label>
+              <label key={o.key} className={`check ${(o.key === 'moments' && !(smart?.installed && (useSmart || phase === 'result'))) || (listOn && ['groups', 'details', 'moments', 'featured'].includes(o.key)) ? 'off' : ''}`}><input type="checkbox" disabled={(o.key === 'moments' && !(smart?.installed && (useSmart || phase === 'result'))) || (listOn && ['groups', 'details', 'moments', 'featured'].includes(o.key))} checked={!!opts[o.key]} onChange={(e) => setOpts({ ...opts, [o.key]: e.target.checked })} />{o.label}</label>
             ))}
           </div>
 
@@ -395,9 +441,9 @@ function AutoPanel({ scan, poll, onCancelJob: _c, announce, notify, onBack, onFi
           {phase === 'setup' && <div className="autoempty"><div className="selico big">{st?.icon ?? '✨'}</div><p>{st?.blurb}</p><p className="dim">Press <b>Start auto selection</b> when you are ready. After the analysis you can change the options and the number and the picks update instantly.</p></div>}
           {phase === 'result' && res && (
             <>
-              {st && st.needs_people && (
+              {st && (st.needs_people || rows.some((r) => r.who)) && (
                 <div className="autopeople">
-                  <h3>{st.people} <span className="dim">– tap to change who matters</span></h3>
+                  <h3>{st.needs_people ? st.people : 'People in your list'} <span className="dim">– tap to change who matters</span></h3>
                   {res.people.length === 0 ? <div className="dim">No recurring faces found.</div> : (
                     <div className="faces">
                       {res.people.map((p) => {
@@ -420,7 +466,7 @@ function AutoPanel({ scan, poll, onCancelJob: _c, announce, notify, onBack, onFi
                   <div key={p.id} className="autocell" title={it.name}>
                     <img src={selImg(scan.scan_id, p.id, 't')} alt={it.name} loading="lazy" />
                     <span className="autoname">{it.name}</span>
-                    <span className="autotags">{p.tags.map((t) => <i key={t} className={`tg ${t}`}>{t}</i>)}</span>
+                    <span className="autotags">{p.tags.map((t) => <i key={t} className={`tg ${['featured', 'group', 'detail', 'smile'].includes(t) ? t : ''}`}>{t}</i>)}</span>
                   </div>
                 ); })}
               </div>

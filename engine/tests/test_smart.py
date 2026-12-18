@@ -17,16 +17,15 @@ from test_selector import _info
 
 @pytest.fixture
 def fake_host(tmp_path, monkeypatch):
-    """A tiny local web server standing in for Hugging Face, serving a 3 MB 'model' with Range support."""
-    data = os.urandom(3_000_000)
-    state = {"hits": 0}
+    """A tiny local web server standing in for Hugging Face: serves a 3 MB 'vision' and a 1 MB 'text' model with Range support."""
+    blobs = {"/v.onnx": os.urandom(3_000_000), "/t.onnx": os.urandom(1_000_000)}
 
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
 
         def do_GET(self):
-            state["hits"] += 1
+            data = blobs[self.path]
             start = 0
             rng = self.headers.get("Range")
             if rng:
@@ -38,27 +37,36 @@ def fake_host(tmp_path, monkeypatch):
 
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    spec = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-    monkeypatch.setattr(smart, "MODEL", {**smart.MODEL, **spec, "url": f"http://127.0.0.1:{srv.server_port}/m.onnx"})
-    monkeypatch.setattr(smart, "CONCEPTS", smart.CONCEPTS)       # real concepts file exists
-    yield data, state
+    for name, path in (("MODEL", "/v.onnx"), ("TEXT_MODEL", "/t.onnx")):
+        monkeypatch.setattr(smart, name, {**getattr(smart, name), "bytes": len(blobs[path]), "sha256": hashlib.sha256(blobs[path]).hexdigest(),
+                                         "url": f"http://127.0.0.1:{srv.server_port}{path}"})
+    yield blobs
     srv.shutdown()
 
 
 def test_download_verifies_and_installs(fake_host):
-    data, _ = fake_host
-    assert not smart.installed()
+    assert not smart.installed() and not smart.text_installed()
     seen = []
-    smart.download(progress=lambda h, t: seen.append(h))
-    assert smart.installed() and smart.model_path().read_bytes() == data
-    assert seen[-1] == len(data)
+    smart.download(progress=lambda h, t: seen.append((h, t)))
+    assert smart.installed() and smart.text_installed()
+    assert smart.model_path().read_bytes() == fake_host["/v.onnx"] and smart.text_path().read_bytes() == fake_host["/t.onnx"]
+    assert seen[-1] == (4_000_000, 4_000_000)                              # one progress bar for both pieces
+
+
+def test_download_can_skip_or_add_the_text_half(fake_host):
+    smart.download(text=False)
+    assert smart.installed() and not smart.text_installed()
+    assert [k for k, _ in smart.missing_parts()] == ["text"]
+    smart.download()
+    assert smart.text_installed()
+    smart.remove(text_only=True)
+    assert smart.installed() and not smart.text_installed()
 
 
 def test_download_resumes_a_partial_file(fake_host):
-    data, state = fake_host
-    smart.model_path().with_suffix(".part").write_bytes(data[:1_000_000])
+    smart.model_path().with_suffix(".part").write_bytes(fake_host["/v.onnx"][:1_000_000])
     smart.download()
-    assert smart.model_path().read_bytes() == data
+    assert smart.model_path().read_bytes() == fake_host["/v.onnx"]
 
 
 def test_download_rejects_a_damaged_file(fake_host, monkeypatch):
@@ -76,13 +84,17 @@ def test_download_can_be_cancelled(fake_host):
 
 def test_download_api_job(fake_host):
     c = TestClient(server.app)
-    assert c.get("/api/smart/status").json()["installed"] is False
-    r = c.post("/api/smart/download").json()
+    st = c.get("/api/smart/status").json()
+    assert st["installed"] is False and st["text_installed"] is False
+    r = c.post("/api/smart/download", json={"text": False}).json()
     j = _wait(c, r["job"])
     assert j["status"] == "done" and j["done"] == j["total"]
     assert c.get("/api/smart/status").json()["installed"] is True
-    assert c.post("/api/smart/download").status_code == 409
-    assert c.post("/api/smart/remove").json()["installed"] is False
+    r = c.post("/api/smart/download", json={}).json()                         # only the text half is left
+    assert _wait(c, r["job"])["status"] == "done" and c.get("/api/smart/status").json()["text_installed"] is True
+    assert c.post("/api/smart/download", json={}).status_code == 409
+    assert c.post("/api/smart/remove", json={"text_only": True}).json()["text_installed"] is False
+    assert c.post("/api/smart/remove", json={}).json()["installed"] is False
 
 
 def test_concepts_file_is_consistent():
