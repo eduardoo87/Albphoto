@@ -228,7 +228,8 @@ def selector_scan(body: dict):
                 with count_lock:
                     job["done"] += 1
 
-        with ThreadPoolExecutor(max_workers=8) as ex:
+        # reading headers is I/O-bound (slow disks, network or iCloud-backed folders): many threads hide the latency
+        with ThreadPoolExecutor(max_workers=32) as ex:
             for r in ex.map(one, files):
                 if r:
                     paths[r[1]["id"]] = r[0]
