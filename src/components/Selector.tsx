@@ -445,11 +445,11 @@ function AutoPanel({ scan, poll, onCancelJob: _c, announce, notify, onBack, onFi
                 <div className="autopeople">
                   <h3>{st.needs_people ? st.people : 'People in your list'} <span className="dim">– tap to change who matters</span></h3>
                   {res.people.length === 0 ? <div className="dim">No recurring faces found.</div> : (
-                    <div className="faces">
+                    <div className="persons">
                       {res.people.map((p) => {
                         const on = (featured ?? res.featured).includes(p.id);
                         return (
-                          <button key={p.id} className={`face ${on ? 'on' : ''}`} onClick={() => togglePerson(p.id)} title={`${p.photos} photos`}>
+                          <button key={p.id} className={`person ${on ? 'on' : ''}`} onClick={() => togglePerson(p.id)} title={`${p.photos} photos`}>
                             <img src={selFace(scan.scan_id, p.id)} alt="" /><span>{p.role ? (p.role === 'bride' ? 'Bride?' : 'Groom?') : `${p.photos} photos`}</span>{on && <i>✓</i>}
                           </button>
                         );
