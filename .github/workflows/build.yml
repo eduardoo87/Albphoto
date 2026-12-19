@@ -81,3 +81,52 @@ jobs:
           files: |
             release/*.dmg
             release/*.exe
+
+  # One fixed page + fixed download links that always hold the newest build: the pre-release tagged "latest".
+  # Each successful build of a claude/** branch or main replaces its files, so the link never changes.
+  publish-latest:
+    name: publish "latest" release
+    needs: build
+    if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    concurrency: { group: publish-latest, cancel-in-progress: true }
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dl }
+      - name: Replace the files of the "latest" release
+        shell: bash
+        run: |
+          set -euo pipefail
+          # An older run finishing late must not overwrite a newer build.
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)
+          if [ "$head" != "$GITHUB_SHA" ]; then echo "newer commit exists ($head) - not publishing"; exit 0; fi
+          mkdir out
+          cp dl/albphoto-mac-apple-silicon/*.dmg out/Albphoto-mac-apple-silicon.dmg
+          cp dl/albphoto-mac-intel/*.dmg         out/Albphoto-mac-intel.dmg
+          cp dl/albphoto-windows-x64/*.exe       out/Albphoto-windows-setup.exe
+          ver=$(ls dl/albphoto-windows-x64/*.exe | sed -E 's/.*Albphoto-([0-9][^-]*)-.*/\1/')
+          short=${GITHUB_SHA::7}
+          notes="Newest build (version $ver, commit $short, branch $GITHUB_REF_NAME, built $(date -u +'%Y-%m-%d %H:%M UTC')).
+
+          - **Mac, Apple Silicon (M1/M2/M3/M4):** Albphoto-mac-apple-silicon.dmg
+          - **Mac, Intel:** Albphoto-mac-intel.dmg
+          - **Windows:** Albphoto-windows-setup.exe
+
+          Unsigned builds: on macOS use right-click > Open (or System Settings > Privacy & Security > Open Anyway); on Windows choose More info > Run anyway. This page and the file names never change - only their contents are replaced."
+          # move the tag to this commit (create it the first time), then create/update the release
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/latest" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/tags/latest -f sha="$GITHUB_SHA" >/dev/null
+          fi
+          if gh release view latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            for a in $(gh release view latest --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'); do
+              gh release delete-asset latest "$a" --repo "$GITHUB_REPOSITORY" --yes
+            done
+            gh release edit latest --repo "$GITHUB_REPOSITORY" --title "Albphoto - latest build" --notes "$notes" --prerelease
+          else
+            gh release create latest --repo "$GITHUB_REPOSITORY" --title "Albphoto - latest build" --notes "$notes" --prerelease --verify-tag
+          fi
+          gh release upload latest out/* --repo "$GITHUB_REPOSITORY" --clobber
