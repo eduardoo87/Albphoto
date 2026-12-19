@@ -313,3 +313,7 @@ kbd { background: #252a35; border: 1px solid #343b4a; border-bottom-width: 2px; 
 .shotgot { grid-column: 1 / -1; font-size: 11px; color: #7fd9a6; }
 .shotgot.warn { color: #e0b252; }
 .tg.row, .shotname .tg { margin-left: 6px; background: #3a2f5a; }
+
+/* Settings dialog */
+.pathbox { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; background: var(--bg, #111); border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; word-break: break-all; }
+.privacy.warn { background: #2a2210; border-color: #6b5518; color: #e8c872; }

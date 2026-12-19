@@ -95,7 +95,7 @@ async function startEngine() {
   fs.mkdirSync(cache, { recursive: true });
   engine = spawn(cmd, [...args, '--port', String(port)], {
     cwd,
-    env: { ...process.env, ALB_TOKEN: token, ALB_CACHE: cache, ALB_CONFIG: process.env.ALB_CONFIG || path.join(app.getPath('userData'), 'config'), ALB_PROJECTS: process.env.ALB_PROJECTS || path.join(app.getPath('documents'), 'Albphoto Projects'), PYTHONUNBUFFERED: '1' },
+    env: { ...process.env, ALB_TOKEN: token, ALB_CACHE: cache, ALB_CONFIG: process.env.ALB_CONFIG || path.join(app.getPath('userData'), 'config'), ALB_PROJECTS: process.env.ALB_PROJECTS || '', ALB_LEGACY_PROJECTS: path.join(app.getPath('documents'), 'Albphoto Projects'), PYTHONUNBUFFERED: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });

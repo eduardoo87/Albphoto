@@ -8,15 +8,65 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
+from . import settings
 from .arrange import DEFAULT_SETTINGS
 
 EXT = ".albphoto"
 
 
+def default_dir() -> Path:
+    """A plain folder in the user's home. (Not "Documents": Windows redirects that into OneDrive and macOS into iCloud on many machines.)"""
+    return Path.home() / "Albphoto Projects"
+
+
+def _has_projects(d: Path) -> bool:
+    try:
+        return d.is_dir() and any(d.glob(f"*{EXT}"))
+    except OSError:
+        return False
+
+
+def resolve_dir() -> tuple[Path, str]:
+    """(folder, source): the folder chosen in Settings, else $ALB_PROJECTS, else the old Documents folder *if it already holds
+    projects* (so nobody's albums vanish after an update), else the default."""
+    chosen = settings.load().get("projects_dir")
+    if chosen:
+        d = Path(chosen).expanduser()
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            return d, "custom"
+        except OSError:
+            pass                                             # e.g. an unplugged drive: fall through to the default, never crash
+    if os.environ.get("ALB_PROJECTS"):
+        return Path(os.environ["ALB_PROJECTS"]), "env"
+    legacy = os.environ.get("ALB_LEGACY_PROJECTS")
+    if legacy and _has_projects(Path(legacy)) and not _has_projects(default_dir()):
+        return Path(legacy), "legacy"
+    return default_dir(), "default"
+
+
 def projects_dir() -> Path:
-    d = Path(os.environ.get("ALB_PROJECTS") or (Path.home() / "Albphoto Projects"))
+    d, _ = resolve_dir()
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def move_projects(old: Path, new: Path) -> dict:
+    """Moves the .albphoto files (not your photos) from one folder to another; never overwrites."""
+    moved, skipped = 0, []
+    if old.resolve() == new.resolve():
+        return {"moved": 0, "skipped": []}
+    for f in sorted(old.glob(f"*{EXT}")):
+        dest = new / f.name
+        if dest.exists():
+            skipped.append(f.name)
+            continue
+        try:
+            shutil.move(str(f), str(dest))
+            moved += 1
+        except OSError as e:
+            skipped.append(f"{f.name} ({e.strerror or e})")
+    return {"moved": moved, "skipped": skipped}
 
 
 def _recent_file() -> Path:

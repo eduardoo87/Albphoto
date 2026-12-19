@@ -1,4 +1,4 @@
-import type { ShotRow, AutoResult, SmartStatus, ScanResult, SelStyle, ColorProfile, ExportOptions, Issue, LayoutSuggestion, Page, PageOutput, Photo, Profile, Project, ProjectSummary, Settings, SizeDef, EventT } from './types';
+import type { ShotRow, AppSettings, AutoResult, SmartStatus, ScanResult, SelStyle, ColorProfile, ExportOptions, Issue, LayoutSuggestion, Page, PageOutput, Photo, Profile, Project, ProjectSummary, Settings, SizeDef, EventT } from './types';
 
 let base = 'http://127.0.0.1:8765';
 let token = '';
@@ -62,6 +62,8 @@ export const api = {
   smartRemove: () => req<SmartStatus>('/api/smart/remove', {}),
   selectorSelect: (scan: string, body: { style: string; options: Record<string, boolean>; count: number; featured: string[] | null; shotlist?: ShotRow[] }) => req<AutoResult>(`/api/selector/${scan}/select`, body),
   colorProfiles: () => req<{ profiles: ColorProfile[]; default_cmyk: string | null }>('/api/color/profiles'),
+  settings: () => req<AppSettings>('/api/settings'),
+  setProjectsDir: (path: string | null, move: boolean) => req<AppSettings & { moved: number; skipped: number }>('/api/settings/projects-dir', { path, move }),
   projects: () => req<{ dir: string; projects: ProjectSummary[] }>('/api/projects'),
   newProject: (name: string) => req<{ path: string; project: Project }>('/api/projects/new', { name }),
   renameProject: (path: string, name: string) => req<ProjectSummary>('/api/projects/rename', { path, name }),

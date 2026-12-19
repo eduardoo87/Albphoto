@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 
-from . import __version__, analysis, arrange, color, faceid, faces, infosheet, layout, profile, projects, render, safety, selector, shotlist, sizes, smart, suggest
+from . import __version__, analysis, arrange, color, faceid, faces, infosheet, layout, profile, projects, render, safety, selector, settings, shotlist, sizes, smart, suggest
 
 CACHE_DIR = Path(os.environ.get("ALB_CACHE", Path.home() / ".albphoto-cache"))
 TOKEN = os.environ.get("ALB_TOKEN", "")
@@ -631,6 +631,39 @@ def save_project(body: dict):
 @app.get("/api/color/profiles")
 def color_profiles():
     return {"profiles": color.discover_profiles(), "default_cmyk": color.default_cmyk_profile()}
+
+
+def _settings_view() -> dict:
+    d, source = projects.resolve_dir()
+    return {"projects_dir": str(d), "default_dir": str(projects.default_dir()), "source": source,
+            "synced": settings.synced_service(d), "count": len(list(d.glob(f"*{projects.EXT}"))) if d.is_dir() else 0,
+            "cache_dir": str(CACHE_DIR)}
+
+
+@app.get("/api/settings")
+def get_settings():
+    return _settings_view()
+
+
+@app.post("/api/settings/projects-dir")
+def set_projects_dir(body: dict):
+    """body: {path: str | null (null = back to the default), move: bool}. Checks the folder is writable first; optionally
+    moves the existing project files there (never overwriting, never touching photos)."""
+    old = projects.projects_dir()
+    raw = body.get("path")
+    new = projects.default_dir() if not raw else Path(str(raw)).expanduser()
+    try:
+        new.mkdir(parents=True, exist_ok=True)
+        probe = new / f".albphoto-write-test-{uuid.uuid4().hex[:6]}"
+        probe.write_text("ok")
+        probe.unlink()
+    except OSError as e:
+        raise HTTPException(400, f"Cannot save projects in that folder ({e.strerror or e}). Choose another one.")
+    moved = {"moved": 0, "skipped": []}
+    if body.get("move", True):
+        moved = projects.move_projects(old, new)
+    settings.save({"projects_dir": str(new)})      # always explicit, so "default" also wins over an old Documents folder
+    return {**_settings_view(), **moved}
 
 
 @app.get("/api/projects")

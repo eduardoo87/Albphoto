@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import SettingsDialog from './SettingsDialog';
 import { api, thumbUrl } from '../api';
 import type { Profile, ProjectSummary } from '../types';
 import { ProfileChip } from './ProfileDialog';
@@ -20,6 +21,7 @@ export default function Home({ profile, onEditProfile, engineStatus, onOpen, onC
   const [name, setName] = useState('');
   const [renaming, setRenaming] = useState<string | null>(null);
   const [menu, setMenu] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const load = () => api.projects().then((r) => { setItems(r.projects); setDir(r.dir); setLoadError(null); }).catch((e) => { setItems(null); setLoadError(String(e.message ?? e)); });
@@ -40,6 +42,7 @@ export default function Home({ profile, onEditProfile, engineStatus, onOpen, onC
         <span className="grow" />
         <ProfileChip profile={profile} onClick={onEditProfile} />
         <button onClick={onOpenFile}>Open file…</button>
+        <button onClick={() => setSettingsOpen(true)} title="Settings – where projects are saved">⚙ Settings</button>
         {naming ? (
           <span className="newform">
             <input ref={inputRef} value={name} placeholder="Album name, e.g. Summer in Lisbon" onChange={(e) => setName(e.target.value)}
@@ -93,7 +96,8 @@ export default function Home({ profile, onEditProfile, engineStatus, onOpen, onC
           </div>
         ))}
       </div>
-      <div className="homefoot dim">{dir && `Projects are saved automatically in ${dir}`} · {engineStatus}</div>
+      <div className="homefoot dim">{dir && `Projects are saved automatically in ${dir}`} {dir && <button className="linkbtn" onClick={() => setSettingsOpen(true)}>Change…</button>} · {engineStatus}</div>
+      {settingsOpen && <SettingsDialog onClose={() => { setSettingsOpen(false); load(); }} onChanged={(m) => { notify(m); load(); }} />}
       <div className="homefoot dim">Albphoto · Created by Eduard Stefan · <span className="freepill">Free to use · Free license</span></div>
     </div>
   );

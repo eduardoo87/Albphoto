@@ -77,3 +77,7 @@ export interface AutoResult { rows?: RowResult[]; selected: AutoPick[]; notes: s
 export interface ShotRow { id: string; text: string; preset: string | null; who: string | null; weight: number }
 export interface RowResult { id: string; text: string; wanted: number; got: number; note: string }
 export interface SmartStatus { installed: boolean; text_installed: boolean; text_mb: number; id: string; mb: number; license: string; path: string }
+
+export interface AppSettings {
+  projects_dir: string; default_dir: string; source: string; synced: string | null; count: number; cache_dir: string;
+}
