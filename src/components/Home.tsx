@@ -11,6 +11,14 @@ const ago = (iso: string) => {
   return new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 };
 
+/** Cover picture. A failed load is retried (the engine may still be rebuilding the thumbnail) instead of staying hidden for good. */
+function CoverImg({ id }: { id: string }) {
+  const [tries, setTries] = useState(0);
+  useEffect(() => { setTries(0); }, [id]);
+  if (tries > 3) return null;
+  return <img key={tries} src={thumbUrl(id) + (tries ? `&r=${tries}` : '')} alt="" onError={() => setTimeout(() => setTries((n) => n + 1), 1200)} />;
+}
+
 interface Props { profile: Profile | null; onEditProfile: () => void; engineStatus: string; onOpen: (path: string) => void; onCreate: (name: string) => void; onOpenFile: () => void; notify: (m: string, k?: 'info' | 'error') => void; refreshKey: number; ready: boolean }
 
 export default function Home({ profile, onEditProfile, engineStatus, onOpen, onCreate, onOpenFile, notify, refreshKey, ready }: Props) {
@@ -72,7 +80,7 @@ export default function Home({ profile, onEditProfile, engineStatus, onOpen, onC
         {items?.map((p) => (
           <div key={p.path} className="card" onClick={() => renaming !== p.path && onOpen(p.path)}>
             <div className="cover">
-              {p.cover ? <img src={thumbUrl(p.cover)} alt="" onError={(e) => ((e.target as HTMLImageElement).style.display = 'none')} /> : null}
+              {p.cover ? <CoverImg id={p.cover} /> : null}
               {!p.photos && <span className="dim">Empty</span>}
             </div>
             <div className="cardbody">

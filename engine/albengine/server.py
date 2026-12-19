@@ -668,7 +668,15 @@ def set_projects_dir(body: dict):
 
 @app.get("/api/projects")
 def list_projects():
-    return {"dir": str(projects.projects_dir()), "projects": projects.list_projects()}
+    items = projects.list_projects()
+    for it in items:                       # a cover whose thumbnail is not in the cache (cache cleared, new install…) is rebuilt now
+        cp = it.pop("cover_path", None)
+        if it.get("cover") and cp and not (CACHE_DIR / "thumbs" / f"{it['cover']}.jpg").exists() and Path(cp).exists():
+            try:
+                analysis.analyze_photo(cp, CACHE_DIR, detect_faces=False)
+            except Exception:
+                pass
+    return {"dir": str(projects.projects_dir()), "projects": items}
 
 
 @app.post("/api/projects/new")

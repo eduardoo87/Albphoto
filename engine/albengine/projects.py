@@ -102,10 +102,11 @@ def _summary(path: Path) -> dict | None:
             break
     if cover is None and photos:
         cover = photos[0]["id"]
+    cover_path = next((p.get("path") for p in photos if p.get("id") == cover), None)
     st = path.stat()
     return {"path": str(path), "name": data.get("name") or path.stem, "photos": len(photos), "pages": len(pages),
             "mode": (data.get("settings") or {}).get("mode"), "modified": datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds"),
-            "cover": cover, "in_library": path.parent.resolve() == projects_dir().resolve()}
+            "cover": cover, "cover_path": cover_path, "in_library": path.parent.resolve() == projects_dir().resolve()}
 
 
 def list_projects() -> list[dict]:

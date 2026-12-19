@@ -82,3 +82,23 @@ def test_sync_detection():
                     ("/home/a/Dropbox/albums", "Dropbox"), ("D:\\Google Drive\\x", "Google Drive")):
         assert settings.synced_service(p) == name
     assert settings.synced_service("C:\\Users\\a\\Albphoto Projects") is None
+
+
+def test_project_list_rebuilds_a_cover_thumbnail_lost_from_the_cache(client, tmp_path, monkeypatch):
+    import json
+    from PIL import Image
+    cache = tmp_path / "cache"
+    monkeypatch.setattr(server, "CACHE_DIR", cache)
+    img = tmp_path / "a.jpg"
+    Image.new("RGB", (400, 300), (120, 90, 60)).save(img)
+    from albengine import analysis
+    info = analysis.analyze_photo(img, cache, detect_faces=False)
+    pid = info["id"]
+    d = tmp_path / "proj"; d.mkdir()
+    monkeypatch.setenv("ALB_PROJECTS", str(d))
+    (d / "x.albphoto").write_text(json.dumps({"name": "X", "photos": [{"id": pid, "path": str(img)}], "pages": []}))
+    (cache / "thumbs" / f"{pid}.jpg").unlink()                      # e.g. cache cleared / new install
+    r = client.get("/api/projects").json()["projects"][0]
+    assert r["cover"] == pid and "cover_path" not in r
+    assert (cache / "thumbs" / f"{pid}.jpg").exists()
+    assert client.get(f"/thumb/{pid}.jpg").status_code == 200
